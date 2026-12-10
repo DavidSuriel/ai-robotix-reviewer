@@ -28,6 +28,7 @@ from src.core.schemas import (
     dossier_from_llm,
 )
 from src.ingest import PaperBundle, bundle_to_text
+from src.targeted import has_tabular_data, targeted_verification
 
 SYSTEM_INSTRUCTION = """Eres un revisor científico riguroso que audita la reproducibilidad de un artículo.
 Trabajas SOLO con los archivos proporcionados de la carpeta del artículo (PDF por páginas, imágenes de
@@ -243,20 +244,35 @@ async def review_paper(
     model: str,
     price: ModelPrice,
     repro_checks: list[DataCheck] | None = None,
+    targeted: bool = True,
 ) -> ReviewResult:
     repro_checks = list(repro_checks or [])
+    prefix = paper_prefix(bundle)
+    calls: list[CallMetrics] = []
+    script = ""
+    if targeted and has_tabular_data(bundle):
+        try:
+            async def gen(contents, schema):
+                return await _generate(client, model, contents, schema=schema, attempts=2)
+
+            t_checks, script, t_resp, t_secs = await targeted_verification(gen, _parse, prefix, bundle)
+            calls.append(_metrics(bundle, "targeted_script", model, t_resp, price, t_secs))
+            repro_checks = t_checks + repro_checks
+        except Exception as exc:  # noqa: BLE001 - nunca detener el pipeline
+            repro_checks.insert(0, DataCheck(description="[Script dirigido] generación/ejecución", status="Falló",
+                                             details=f"{type(exc).__name__}: {exc}"))
     executed = [c for c in repro_checks if c.status != "No ejecutado"]
     task = TASK.format(repro_rule=REPRO_RULE_WITH if executed else REPRO_RULE_WITHOUT)
     contents = [
         types.Content(
             role="user",
-            parts=[*paper_prefix(bundle), types.Part.from_text(text=task + "\n" + _format_repro(repro_checks))],
+            parts=[*prefix, types.Part.from_text(text=task + "\n" + _format_repro(repro_checks))],
         )
     ]
 
     t0 = time.perf_counter()
     resp = await _generate(client, model, contents)
-    calls = [_metrics(bundle, "review", model, resp, price, time.perf_counter() - t0)]
+    calls.append(_metrics(bundle, "review", model, resp, price, time.perf_counter() - t0))
 
     raw = _parse(resp, LLMReview)
     first_text = resp.text or raw.model_dump_json()
@@ -290,6 +306,8 @@ async def review_paper(
     gate_notes += enforce_independent_evidence(raw)
     # El modelo no ejecuta código: solo el pipeline puede reportar Coincide/No coincide/Falló.
     known = {f.rel_path for f in bundle.files} | {d.rel_path for d in bundle.pdfs}
+    skipped = {f for c in repro_checks if c.status == "No ejecutado" for f in c.files}
+    raw.data_checks = [dc for dc in raw.data_checks if not (dc.files and set(dc.files) <= skipped)]
     for dc in raw.data_checks:
         fake = [f for f in dc.files if f not in known]
         if fake:
@@ -301,6 +319,7 @@ async def review_paper(
     dossier = dossier_from_llm(raw, bundle.paper_id, model, extra_data_checks=repro_checks)
     dossier.warnings = structure_notes + gate_notes + dossier.warnings
     dossier.citation_stats = gate_stats
+    dossier.verification_script = script
     for doc in bundle.pdfs:
         dossier.warnings += doc.errors
     return ReviewResult(dossier=dossier, calls=calls)

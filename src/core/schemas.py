@@ -108,6 +108,7 @@ class Dossier(BaseModel):
     questions: list[str]
     warnings: list[str] = Field(default_factory=list)
     citation_stats: dict[str, int] = Field(default_factory=dict)
+    verification_script: str = ""
 
     @field_validator("summary")
     @classmethod
