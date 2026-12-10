@@ -83,7 +83,31 @@ def test_file_wrong_value_or_missing_file_fails():
 
 
 def test_value_in_file_short_text_requires_exact():
-    assert not value_in_file("Sexx", "model\nSex\n")
+    assert not value_in_file("Sexx", "model\nSex\n", "línea 2")
+
+
+def test_file_rejects_truncated_quotes():
+    content = "## Table S7\nTable S7. Concordance between mutations identified in the plasma and tumor\n"
+    r = check_file(LLMCitation(kind="file", document="data/t.csv", location="hoja 'Table S7', fila 1",
+                               verbatim_quote="Table S7. Concordance between mutations identified in the p…"),
+                   lambda p, loc: content)
+    assert not r.ok and "truncamiento" in r.reason
+
+
+def test_file_number_requires_location_and_matches_declared_row():
+    csv = "g,f\nE2,0.04\nE3,0.44\nE4,0.52\n" + "x,0\n" * 10 + "Z,0.16\n"
+    assert not value_in_file("0.16", csv, "columna f")  # sin fila → rechazado
+    assert value_in_file("0.52", csv, "línea 4, columna f")
+    assert value_in_file("0.52", csv, "línea 5")  # tolerancia ±1
+    assert not value_in_file("0.16", csv, "línea 3")  # existe, pero en otra fila
+    assert value_in_file("E3,0.44", csv, "líneas 2-3")
+
+
+def test_file_fuzzy_score_is_real():
+    from src.core.citation_gate import file_match
+
+    ok, score, _ = file_match("Clinical risk factor,0.901", CSV, "línea 3")
+    assert ok and 85 <= score < 100
 
 
 def _raw(cites):

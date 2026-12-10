@@ -27,7 +27,7 @@ MAX_TEXT_FILE_CHARS = 12_000
 MAX_TABLE_ROWS = 40
 MAX_SHEET_ROWS = 12
 MAX_SHEETS = 12
-MAX_CELL_CHARS = 60
+MAX_CELL_CHARS = 120
 MAX_DATA_CHARS_TOTAL = 90_000
 
 TABLE_EXT = {".csv", ".tsv"}
@@ -252,7 +252,8 @@ def _read_table(path: Path) -> tuple[str, str]:
 
 def _cell(v: object) -> str:
     s = "" if v is None else str(v)
-    return s if len(s) <= MAX_CELL_CHARS else s[: MAX_CELL_CHARS - 1] + "…"
+    # El marcador va fuera del valor: la policía de citas rechaza cualquier cita que lo copie.
+    return s if len(s) <= MAX_CELL_CHARS else s[:MAX_CELL_CHARS] + " [truncado]"
 
 
 def _read_excel(path: Path) -> tuple[str, str]:
