@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from src.core.schemas import Dossier, FileCitation, PdfCitation
+from src.core.schemas import CrossPaperItem, Dossier, FileCitation, LLMCollection, PdfCitation
 
 VERDICT_ICON = {"Verificada": "✅", "Contradicha": "❌", "No se puede evaluar": "⚪"}
-STATUS_ORDER = ["Coincide", "No coincide", "Falló", "No ejecutado"]
+STATUS_ORDER = ["Coincide", "No coincide", "Recalculado", "Falló", "No ejecutado"]
 
 
 def _cell(text: str) -> str:
@@ -79,4 +79,36 @@ def render_markdown(d: Dossier) -> str:
         out += ["", "---", "", "<details><summary>Avisos del pipeline</summary>", ""]
         out += [f"- {w}" for w in d.warnings]
         out += ["", "</details>"]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def render_collection(dossiers: list[Dossier], llm: LLMCollection | None, error: str = "") -> str:
+    """collection_summary.md: tabla determinista + síntesis del LLM validada contra los paper_id."""
+    out = ["# Resumen de la colección", ""]
+    out += [("| Artículo | Reclamaciones | ✅ Verificada | ❌ Contradicha | ⚪ No se puede evaluar "
+             "| Datos: Coincide | No coincide | Recalculado | Falló | No ejecutado |"),
+            "|---|---|---|---|---|---|---|---|---|---|"]
+    for d in sorted(dossiers, key=lambda d: d.paper_id):
+        v = {k: sum(1 for e in d.evidence if e.verdict == k) for k in VERDICT_ICON}
+        s = {k: sum(1 for c in d.data_checks if c.status == k) for k in STATUS_ORDER}
+        out.append(f"| `{d.paper_id}` | {len(d.claims)} | {v['Verificada']} | {v['Contradicha']} | "
+                   f"{v['No se puede evaluar']} | " + " | ".join(str(s[k]) for k in STATUS_ORDER) + " |")
+    out.append("")
+    if llm is None:
+        out += ["_No se pudo generar la síntesis entre artículos" + (f": {error}" if error else "") + "._"]
+        return "\n".join(out) + "\n"
+
+    def section(title: str, items: list[CrossPaperItem], empty: str) -> list[str]:
+        lines = [f"## {title}", ""]
+        if not items:
+            return [*lines, f"_{empty}_", ""]
+        for it in items:
+            refs = f" (reclamaciones: {', '.join(f'`{r}`' for r in it.claim_refs)})" if it.claim_refs else ""
+            lines.append(f"- **{', '.join(f'`{p}`' for p in it.papers)}** — {it.description}{refs}")
+        return [*lines, ""]
+
+    out += ["## Panorama", "", llm.overview.strip(), ""]
+    out += section("Contradicciones entre artículos", llm.contradictions, "No se detectaron contradicciones.")
+    out += section("Estudios que comparten datos o fuentes", llm.shared_data, "Ningún estudio comparte datos.")
+    out += section("Evidencia adicional necesaria", llm.additional_evidence, "Sin peticiones adicionales.")
     return "\n".join(out).rstrip() + "\n"

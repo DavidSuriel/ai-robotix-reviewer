@@ -7,7 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 Verdict = Literal["Verificada", "Contradicha", "No se puede evaluar"]
-DataStatus = Literal["Coincide", "No coincide", "Falló", "No ejecutado"]
+# "Recalculado": se ejecutó un cálculo sin valor publicado con el que compararlo (informativo).
+DataStatus = Literal["Coincide", "No coincide", "Recalculado", "Falló", "No ejecutado"]
 
 SUMMARY_MAX_WORDS = 150
 QUOTE_MIN_WORDS = 6
@@ -106,6 +107,7 @@ class Dossier(BaseModel):
     reporting_gaps: ReportingGaps
     questions: list[str]
     warnings: list[str] = Field(default_factory=list)
+    citation_stats: dict[str, int] = Field(default_factory=dict)
 
     @field_validator("summary")
     @classmethod
@@ -153,6 +155,15 @@ class LLMReview(BaseModel):
     documented_issues: list[str]
     missing_information: list[str]
     questions: list[str]
+
+
+class LLMClaimCitations(BaseModel):
+    claim_id: int
+    citations: list[LLMCitation]
+
+
+class LLMCitationFixes(BaseModel):
+    fixes: list[LLMClaimCitations]
 
 
 def _to_citation(paper_id: str, c: LLMCitation) -> Citation:
@@ -251,6 +262,54 @@ class RunMetrics(BaseModel):
     model: str
     papers: list[str] = Field(default_factory=list)
     calls: list[CallMetrics] = Field(default_factory=list)
+    paper_seconds: dict[str, float] = Field(default_factory=dict)
+    citation_stats: dict[str, dict[str, int]] = Field(default_factory=dict)
     total_cost_usd: float = 0.0
     wall_seconds: float = 0.0
     errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)  # no cambian el código de salida
+
+
+# ---------------------------------------------------------------------------
+# Resumen de la colección
+# ---------------------------------------------------------------------------
+
+
+class CrossPaperItem(BaseModel):
+    papers: list[str] = Field(description="paper_id de los artículos implicados")
+    description: str
+    claim_refs: list[str] = Field(default_factory=list, description="Referencias 'paper_id#n' a reclamaciones")
+
+
+class LLMCollection(BaseModel):
+    overview: str
+    contradictions: list[CrossPaperItem]
+    shared_data: list[CrossPaperItem]
+    additional_evidence: list[CrossPaperItem]
+
+
+def compact_dossier(d: Dossier, readme: str = "", readme_chars: int = 1500) -> dict:
+    """Versión compacta y determinista de un dossier para el resumen de colección."""
+    verdicts = {e.claim_id: e.verdict for e in d.evidence}
+    status_counts: dict[str, int] = {}
+    for c in d.data_checks:
+        status_counts[c.status] = status_counts.get(c.status, 0) + 1
+    return {
+        "paper_id": d.paper_id,
+        "title": d.title,
+        "summary": d.summary,
+        "claims": [
+            {"ref": f"{d.paper_id}#{c.id}", "text": c.text, "verdict": verdicts.get(c.id, "No se puede evaluar")}
+            for c in d.claims
+        ],
+        "data_checks": status_counts,
+        "data_findings": [
+            f"[{c.status}] {c.description}: {c.details[:200]}"
+            for c in d.data_checks
+            if c.status in ("No coincide", "Falló")
+        ][:8],
+        "data_files": sorted({f for c in d.data_checks for f in c.files}),
+        "documented_issues": d.reporting_gaps.documented_issues,
+        "missing_information": d.reporting_gaps.missing_information,
+        "readme_excerpt": readme[:readme_chars],
+    }

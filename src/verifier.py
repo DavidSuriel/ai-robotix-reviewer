@@ -14,9 +14,19 @@ from dataclasses import dataclass
 
 from google import genai
 from google.genai import types
+from pydantic import BaseModel
 
+from src.core.citation_gate import Failure, finalize, gate_review
 from src.core.pricing import ModelPrice, cost_usd, usage_from_metadata
-from src.core.schemas import CallMetrics, DataCheck, Dossier, LLMReview, dossier_from_llm
+from src.core.quality import is_better, structural_problems
+from src.core.schemas import (
+    CallMetrics,
+    DataCheck,
+    Dossier,
+    LLMCitationFixes,
+    LLMReview,
+    dossier_from_llm,
+)
 from src.ingest import PaperBundle, bundle_to_text
 
 SYSTEM_INSTRUCTION = """Eres un revisor científico riguroso que audita la reproducibilidad de un artículo.
@@ -39,8 +49,9 @@ REGLAS DE CITAS (una cita inventada anula toda la revisión):
 TASK = """TAREA: produce la revisión en el esquema JSON pedido.
 1. title: título del artículo tal como aparece.
 2. summary: resumen de máximo 130 palabras.
-3. claims: entre 4 y 7 reclamaciones principales QUE HACEN LOS AUTORES, enunciadas fielmente tal como
-   el artículo las afirma (con sus cifras). Prohibido inventar, exagerar o negar reclamaciones para
+3. claims: entre 4 y 7 reclamaciones principales (nunca menos de 4) QUE HACEN LOS AUTORES sobre sus
+   RESULTADOS (no descripciones de métodos), enunciadas fielmente y con sus cifras, REDACTADAS EN ESPAÑOL:
+   tradúcelas, no copies frases en inglés (el texto original va solo en verbatim_quote). Prohibido inventar, exagerar o negar reclamaciones para
    poder contradecirlas: cada una debe poder rastrearse a una frase del artículo.
 4. evidence: una entrada por reclamación (claim_id = posición 1..n). verdict:
    "Verificada" si los datos, tablas o resultados del paquete la respaldan; "Contradicha" solo si OTRA
@@ -96,12 +107,16 @@ def _format_repro(checks: list[DataCheck]) -> str:
 
 
 async def _generate(
-    client: genai.Client, model: str, contents: list[types.Content], attempts: int = 3
+    client: genai.Client,
+    model: str,
+    contents: list[types.Content],
+    schema: type[BaseModel] = LLMReview,
+    attempts: int = 3,
 ) -> types.GenerateContentResponse:
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
         response_mime_type="application/json",
-        response_schema=LLMReview,
+        response_schema=schema,
     )
     last: Exception | None = None
     for i in range(attempts):
@@ -113,12 +128,102 @@ async def _generate(
     raise RuntimeError(f"Gemini falló tras {attempts} intentos: {last}") from last
 
 
-def _parse(resp: types.GenerateContentResponse) -> LLMReview:
-    if isinstance(resp.parsed, LLMReview):
+def _parse[T: BaseModel](resp: types.GenerateContentResponse, schema: type[T]) -> T:
+    if isinstance(resp.parsed, schema):
         return resp.parsed
     if not resp.text:
         raise ValueError("Respuesta vacía del modelo")
-    return LLMReview.model_validate_json(resp.text)
+    return schema.model_validate_json(resp.text)
+
+
+STRUCTURE_PROMPT = """CORRECCIÓN: tu revisión incumple las reglas: {problems}.
+Rehaz la revisión COMPLETA en el mismo esquema JSON: entre 4 y 7 reclamaciones de resultados redactadas en
+español, resumen en español y las mismas reglas de citas exactas."""
+
+
+RETRY_PROMPT = """POLICÍA DE CITAS: estas citas NO se encontraron en el texto real indicado.
+Para cada reclamación listada, devuelve citas de reemplazo copiadas EXACTAMENTE del texto bajo el
+marcador [PAGE N] correcto (8-16 palabras) o el valor exacto del archivo. Si no existe una cita exacta
+que respalde el veredicto, devuelve una lista de citas vacía para esa reclamación.
+{items}"""
+
+
+def _metrics(bundle: PaperBundle, step: str, model: str, resp, price: ModelPrice, secs: float) -> CallMetrics:
+    usage = usage_from_metadata(resp.usage_metadata)
+    return CallMetrics(paper_id=bundle.paper_id, step=step, model=model, usage=usage,
+                       cost_usd=cost_usd(usage, price), seconds=round(secs, 2))
+
+
+def _describe_failures(raw: LLMReview, failures: list[Failure]) -> str:
+    lines = []
+    for f in failures:
+        claim = raw.claims[f.claim_id - 1] if 0 < f.claim_id <= len(raw.claims) else "?"
+        where = f"{f.citation.document} p.{f.citation.page}" if f.citation.kind == "pdf" else (
+            f"{f.citation.document} ({f.citation.location})")
+        lines.append(f'- claim_id={f.claim_id} ("{claim}"): cita "{f.citation.verbatim_quote}" en {where} → '
+                     f"{f.reason}")
+    return "\n".join(lines)
+
+
+def _apply_fixes(raw: LLMReview, failures: list[Failure], fixes: LLMCitationFixes) -> None:
+    failed_ids = {id(f.citation) for f in failures}
+    new_by_claim = {fx.claim_id: fx.citations for fx in fixes.fixes}
+    for ev in raw.evidence:
+        if ev.claim_id not in {f.claim_id for f in failures}:
+            continue
+        kept = [c for c in ev.citations if id(c) not in failed_ids]
+        ev.citations = kept + list(new_by_claim.get(ev.claim_id, []))
+
+
+async def gate_with_retry(
+    client: genai.Client,
+    bundle: PaperBundle,
+    model: str,
+    price: ModelPrice,
+    contents: list[types.Content],
+    first_text: str,
+    raw: LLMReview,
+) -> tuple[list[CallMetrics], list[str], dict[str, int]]:
+    """Valida citas; 1 micro-reintento con el mismo prefijo; lo que siga fallando se degrada."""
+
+    def pages_of(doc: str) -> list[str] | None:
+        return next((d.pages for d in bundle.pdfs if d.rel_path == doc), None)
+
+    first_total = sum(len(ev.citations) for ev in raw.evidence)
+    failures, notes = gate_review(raw, pages_of, bundle.full_file_text)
+    stats = {
+        "first_pass_total": first_total,
+        "first_pass_ok": first_total - len(failures),
+        "page_corrected": sum(1 for n in notes if "desfase" in n),
+        "retries": 0,
+        "removed_after_retry": 0,
+        "degraded_claims": 0,
+    }
+    calls: list[CallMetrics] = []
+    if not failures:
+        return calls, notes, stats
+    stats["retries"] = 1
+    notes.append(f"Policía de citas: {len(failures)} cita(s) fallaron; se hizo 1 micro-reintento")
+    retry_contents = [
+        *contents,
+        types.Content(role="model", parts=[types.Part.from_text(text=first_text)]),
+        types.Content(role="user", parts=[types.Part.from_text(
+            text=RETRY_PROMPT.format(items=_describe_failures(raw, failures)))]),
+    ]
+    try:
+        t0 = time.perf_counter()
+        resp = await _generate(client, model, retry_contents, schema=LLMCitationFixes, attempts=2)
+        calls.append(_metrics(bundle, "citation_retry", model, resp, price, time.perf_counter() - t0))
+        _apply_fixes(raw, failures, _parse(resp, LLMCitationFixes))
+        failures, more = gate_review(raw, pages_of, bundle.full_file_text)
+        notes += more
+    except Exception as exc:  # noqa: BLE001 - sin reintento válido, se degradan las citas fallidas
+        notes.append(f"Micro-reintento falló: {type(exc).__name__}: {exc}")
+    before = {ev.claim_id: ev.verdict for ev in raw.evidence}
+    notes += finalize(raw, failures)
+    stats["removed_after_retry"] = len(failures)
+    stats["degraded_claims"] = sum(1 for ev in raw.evidence if ev.verdict != before[ev.claim_id])
+    return calls, notes, stats
 
 
 async def review_paper(
@@ -140,18 +245,37 @@ async def review_paper(
 
     t0 = time.perf_counter()
     resp = await _generate(client, model, contents)
-    elapsed = time.perf_counter() - t0
-    usage = usage_from_metadata(resp.usage_metadata)
-    call = CallMetrics(
-        paper_id=bundle.paper_id,
-        step="review",
-        model=model,
-        usage=usage,
-        cost_usd=cost_usd(usage, price),
-        seconds=round(elapsed, 2),
-    )
+    calls = [_metrics(bundle, "review", model, resp, price, time.perf_counter() - t0)]
 
-    raw = _parse(resp)
+    raw = _parse(resp, LLMReview)
+    first_text = resp.text or raw.model_dump_json()
+    structure_notes: list[str] = []
+    problems = structural_problems(raw)
+    if problems:
+        # 1 regeneración con el mismo prefijo (caché implícita); solo se usa si no empeora.
+        fix_contents = [
+            *contents,
+            types.Content(role="model", parts=[types.Part.from_text(text=first_text)]),
+            types.Content(role="user", parts=[types.Part.from_text(
+                text=STRUCTURE_PROMPT.format(problems="; ".join(problems)))]),
+        ]
+        try:
+            t1 = time.perf_counter()
+            resp2 = await _generate(client, model, fix_contents, attempts=2)
+            calls.append(_metrics(bundle, "structure_retry", model, resp2, price, time.perf_counter() - t1))
+            raw2 = _parse(resp2, LLMReview)
+            if is_better(raw2, raw):
+                raw, first_text = raw2, resp2.text or raw2.model_dump_json()
+            structure_notes.append(f"Estructura: {'; '.join(problems)} → se regeneró la revisión")
+        except Exception as exc:  # noqa: BLE001
+            structure_notes.append(f"Regeneración por estructura falló: {type(exc).__name__}: {exc}")
+        remaining = structural_problems(raw)
+        if remaining:
+            structure_notes.append(f"Estructura tras regenerar: {'; '.join(remaining)}")
+    retry_calls, gate_notes, gate_stats = await gate_with_retry(
+        client, bundle, model, price, contents, first_text, raw
+    )
+    calls += retry_calls
     # El modelo no ejecuta código: solo el pipeline puede reportar Coincide/No coincide/Falló.
     known = {f.rel_path for f in bundle.files} | {d.rel_path for d in bundle.pdfs}
     for dc in raw.data_checks:
@@ -163,6 +287,8 @@ async def review_paper(
             dc.details = f"[Estado '{dc.status}' del modelo anulado: el LLM no ejecuta código] {dc.details}"
             dc.status = "No ejecutado"
     dossier = dossier_from_llm(raw, bundle.paper_id, model, extra_data_checks=repro_checks)
+    dossier.warnings = structure_notes + gate_notes + dossier.warnings
+    dossier.citation_stats = gate_stats
     for doc in bundle.pdfs:
         dossier.warnings += doc.errors
-    return ReviewResult(dossier=dossier, calls=[call])
+    return ReviewResult(dossier=dossier, calls=calls)

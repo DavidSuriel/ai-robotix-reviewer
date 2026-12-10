@@ -1,5 +1,5 @@
 {
-  "_source": "Tarifas estándar de Gemini 3.5 Flash (USD por 1M tokens) tomadas de agregadores de terceros el 2026-12-09; verificar en ai.google.dev/pricing. Los tokens de razonamiento (thoughts) se cobran como salida.",
+  "_source": "Tarifas de Gemini 3.5 Flash (USD por 1M tokens) indicadas por el equipo el 2026-12-09. Los tokens de razonamiento (thoughts) se cobran como salida.",
   "gemini-3.5-flash": {
     "input_per_1m": 1.50,
     "cached_input_per_1m": 0.15,

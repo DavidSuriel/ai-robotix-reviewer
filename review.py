@@ -16,9 +16,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from src.collection import summarize_collection
 from src.core.pricing import load_pricing, price_for
-from src.core.renderer import render_markdown
-from src.core.schemas import DataCheck, Dossier, ReportingGaps, RunMetrics
+from src.core.renderer import render_collection, render_markdown
+from src.core.schemas import DataCheck, Dossier, ReportingGaps, RunMetrics, compact_dossier
 from src.ingest import discover_papers, ingest_paper
 from src.verifier import make_client, review_paper
 
@@ -26,30 +27,58 @@ DEFAULT_MODEL = "gemini-3.5-flash"
 MAX_CONCURRENCY = 3  # RAM del servidor: 4 GiB
 
 
-def run_data_repro(paper_dir: Path) -> list[DataCheck]:
-    """Llama a src.data_repro.reproduce_paper(paper_dir) si existe (lo implementa otra rama).
+REPRO_STATUS = {"matched": "Coincide", "mismatch": "No coincide", "info": "Recalculado", "failed": "Falló"}
+MAX_REPRO_CHECKS = 25
 
-    Contrato esperado: devuelve una lista de DataCheck o de dicts con los mismos campos.
-    Cualquier fallo se registra como comprobación y no detiene el pipeline.
-    """
+
+def report_to_checks(report) -> list[DataCheck]:
+    """Convierte un DataReproductionReport de src/data_repro en DataCheck del dossier."""
+    checks: list[DataCheck] = []
+    executed = report.failed_checks + report.matched_checks + report.info_checks
+    for chk in executed[:MAX_REPRO_CHECKS]:
+        checks.append(DataCheck(
+            description=f"{chk.name} ({chk.citation.location})",
+            status=REPRO_STATUS.get(chk.status, "Recalculado"),
+            details=f"{chk.detail} Valores leídos: {chk.citation.verbatim_quote}",
+            files=[chk.citation.file],
+        ))
+    if len(executed) > MAX_REPRO_CHECKS:
+        checks.append(DataCheck(
+            description="Comprobaciones adicionales omitidas del dossier",
+            status="Recalculado",
+            details=f"{len(executed) - MAX_REPRO_CHECKS} comprobaciones más (mismo tipo) no listadas.",
+        ))
+    checked_files = {c.citation.file for c in executed}
+    for tbl in report.tables:
+        if tbl.status == "ok" and tbl.file not in checked_files:
+            checks.append(DataCheck(
+                description="Perfilado de tabla sin comprobaciones automáticas aplicables",
+                status="Recalculado",
+                details=f"{len(tbl.sheets)}/{tbl.total_sheets or len(tbl.sheets)} hoja(s) perfiladas en "
+                f"{tbl.duration_seconds:.1f}s; no se detectaron columnas con reglas de verificación.",
+                files=[tbl.file],
+            ))
+    for run in report.script_runs:
+        status = "Recalculado" if run.status == "ok" else "Falló"
+        out = (run.stdout or run.error or run.stderr or "").strip()[:300]
+        checks.append(DataCheck(description=f"Ejecución de script {run.name}", status=status,
+                                details=f"estado={run.status}; {out}", files=[run.name]))
+    for err in report.errors:
+        checks.append(DataCheck(description="Error de ejecución", status="Falló", details=err))
+    for item in report.not_executed:
+        checks.append(DataCheck(description="Archivo no ejecutable", status="No ejecutado",
+                                details=item.reason, files=[item.file]))
+    return checks
+
+
+def run_data_repro(paper_dir: Path) -> list[DataCheck]:
+    """Llama a src.data_repro.reproduce_paper_data; cualquier fallo es una comprobación más."""
     try:
-        from src import data_repro  # type: ignore[attr-defined]
-    except ImportError:
-        return [
-            DataCheck(
-                description="Reproducción automática de tablas/código",
-                status="No ejecutado",
-                details="El módulo src/data_repro.py no está disponible en esta versión del pipeline.",
-            )
-        ]
-    fn = getattr(data_repro, "reproduce_paper", None)
-    if fn is None:
-        return [DataCheck(description="Reproducción automática", status="Falló",
-                          details="src/data_repro.py no expone reproduce_paper(paper_dir)")]
-    try:
-        return [c if isinstance(c, DataCheck) else DataCheck.model_validate(c) for c in fn(paper_dir)]
-    except Exception as exc:  # noqa: BLE001
-        return [DataCheck(description="Reproducción automática", status="Falló",
+        from src.data_repro import reproduce_paper_data
+
+        return report_to_checks(reproduce_paper_data(paper_dir))
+    except Exception as exc:  # noqa: BLE001 - nunca detener el pipeline
+        return [DataCheck(description="Reproducción automática de tablas/código", status="Falló",
                           details=f"{type(exc).__name__}: {exc}")]
 
 
@@ -95,24 +124,50 @@ async def process_paper(paper_dir: Path, args, client, price, sem: asyncio.Semap
             dossier = fallback_dossier(paper_id, args.model, str(exc), checks)
         md = write_dossier(args.out, dossier)
         metrics.papers.append(paper_id)
-        print(f"[{paper_id}] listo en {time.perf_counter() - t0:.1f}s → {md}", flush=True)
+        metrics.paper_seconds[paper_id] = round(time.perf_counter() - t0, 2)
+        if dossier.citation_stats:
+            metrics.citation_stats[paper_id] = dossier.citation_stats
+        print(f"[{paper_id}] listo en {metrics.paper_seconds[paper_id]:.1f}s → {md}", flush=True)
+        return dossier, bundle.readme
+
+
+async def write_collection_summary(results, args, client, price, metrics: RunMetrics) -> Path:
+    dossiers = [d for d, _ in results]
+    compacts = [compact_dossier(d, readme) for d, readme in results]
+    (args.out / "collection_compact.json").write_text(
+        json.dumps(compacts, ensure_ascii=False, indent=2), encoding="utf-8")
+    llm, error = None, ""
+    print("[colección] resumen entre artículos…", flush=True)
+    try:
+        llm, call, notes = await summarize_collection(client, args.model, price, compacts)
+        metrics.calls.append(call)
+        metrics.warnings += [f"collection: {n}" for n in notes]
+        (args.out / "collection_summary.json").write_text(llm.model_dump_json(indent=2), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 - el resumen determinista se escribe igual
+        traceback.print_exc()
+        error = f"{type(exc).__name__}: {exc}"
+        metrics.errors.append(f"collection_summary: {error}")
+    path = args.out / "collection_summary.md"
+    path.write_text(render_collection(dossiers, llm, error), encoding="utf-8")
+    return path
 
 
 async def main_async(args) -> int:
+    price = price_for(args.model, load_pricing())  # falla antes de gastar si el modelo no tiene tarifa
     papers = discover_papers(args.input_dir)
     if args.limit:
         papers = papers[: args.limit]
     if not papers:
         print(f"No se encontraron carpetas con PDF en {args.input_dir}", file=sys.stderr)
         return 1
-    price = price_for(args.model, load_pricing())
     client = make_client()
     args.out.mkdir(parents=True, exist_ok=True)
 
     metrics = RunMetrics(model=args.model)
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
     t0 = time.perf_counter()
-    await asyncio.gather(*(process_paper(p, args, client, price, sem, metrics) for p in papers))
+    results = await asyncio.gather(*(process_paper(p, args, client, price, sem, metrics) for p in papers))
+    await write_collection_summary(results, args, client, price, metrics)
     metrics.wall_seconds = round(time.perf_counter() - t0, 2)
     metrics.total_cost_usd = round(sum(c.cost_usd for c in metrics.calls), 6)
     metrics.papers.sort()
@@ -121,7 +176,8 @@ async def main_async(args) -> int:
     tok = {k: sum(getattr(c.usage, k) for c in metrics.calls)
            for k in ("prompt_tokens", "cached_tokens", "output_tokens", "thoughts_tokens")}
     print(json.dumps({"papers": len(metrics.papers), "wall_seconds": metrics.wall_seconds,
-                      "total_cost_usd": metrics.total_cost_usd, **tok, "errors": metrics.errors},
+                      "total_cost_usd": metrics.total_cost_usd, **tok, "errors": metrics.errors,
+                      "warnings": metrics.warnings},
                      ensure_ascii=False, indent=2))
     return 0 if not metrics.errors else 2
 
