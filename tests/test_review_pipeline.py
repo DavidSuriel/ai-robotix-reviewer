@@ -166,3 +166,21 @@ def test_citation_retry_failure_degrades_verdict():
     assert res.dossier.citation_stats["degraded_claims"] == 1
     assert res.dossier.citation_stats["removed_after_retry"] == 1
     assert any("micro-reintento" in w for w in res.dossier.warnings)
+
+
+def test_collection_sanitizer_notes_are_warnings_not_errors(tmp_path, monkeypatch):
+    from src.core.schemas import CrossPaperItem, LLMCollection, RunMetrics
+
+    async def fake_summary(client, model, price, compacts):
+        llm = LLMCollection(overview="o", contradictions=[], shared_data=[], additional_evidence=[
+            CrossPaperItem(papers=["p"], description="x")])
+        return llm, None, ["Referencias inexistentes eliminadas: p_falso#1"]
+
+    monkeypatch.setattr(review, "summarize_collection", fake_summary)
+    metrics = RunMetrics(model="m")
+    args = review.parse_args([str(tmp_path), "--out", str(tmp_path)])
+    d = review.fallback_dossier("p", "m", "x", [])
+    asyncio.run(review.write_collection_summary([(d, "")], args, None, None, metrics))
+    assert metrics.errors == []
+    assert metrics.warnings == ["collection: Referencias inexistentes eliminadas: p_falso#1"]
+    assert (tmp_path / "collection_summary.md").exists()

@@ -267,6 +267,7 @@ class RunMetrics(BaseModel):
     total_cost_usd: float = 0.0
     wall_seconds: float = 0.0
     errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)  # no cambian el código de salida
 
 
 # ---------------------------------------------------------------------------

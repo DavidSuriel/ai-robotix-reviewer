@@ -141,7 +141,7 @@ async def write_collection_summary(results, args, client, price, metrics: RunMet
     try:
         llm, call, notes = await summarize_collection(client, args.model, price, compacts)
         metrics.calls.append(call)
-        metrics.errors += [f"collection: {n}" for n in notes if n.startswith("Referencias")]
+        metrics.warnings += [f"collection: {n}" for n in notes]
         (args.out / "collection_summary.json").write_text(llm.model_dump_json(indent=2), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001 - el resumen determinista se escribe igual
         traceback.print_exc()
@@ -176,7 +176,8 @@ async def main_async(args) -> int:
     tok = {k: sum(getattr(c.usage, k) for c in metrics.calls)
            for k in ("prompt_tokens", "cached_tokens", "output_tokens", "thoughts_tokens")}
     print(json.dumps({"papers": len(metrics.papers), "wall_seconds": metrics.wall_seconds,
-                      "total_cost_usd": metrics.total_cost_usd, **tok, "errors": metrics.errors},
+                      "total_cost_usd": metrics.total_cost_usd, **tok, "errors": metrics.errors,
+                      "warnings": metrics.warnings},
                      ensure_ascii=False, indent=2))
     return 0 if not metrics.errors else 2
 
