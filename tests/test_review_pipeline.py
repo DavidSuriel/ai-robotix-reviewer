@@ -155,7 +155,10 @@ def _run_retry(fix_quote):
 def test_citation_retry_recovers_with_real_quote_and_same_prefix():
     fake, res = _run_retry("The C statistic was 0.900 without the genotype score")
     ev = res.dossier.evidence[0]
-    assert ev.verdict == "Verificada" and len(ev.citations) == 1
+    # La cita se recupera (no se elimina); como solo cita paper.pdf, la regla anti-autoverificación
+    # la deja en "No se puede evaluar".
+    assert len(ev.citations) == 1
+    assert ev.verdict == "No se puede evaluar" and ev.rationale.startswith("[Sin evidencia independiente")
     assert [c.step for c in res.calls] == ["review", "citation_retry"]
     st = res.dossier.citation_stats
     assert (st["first_pass_total"], st["first_pass_ok"], st["retries"], st["degraded_claims"]) == (1, 0, 1, 0)

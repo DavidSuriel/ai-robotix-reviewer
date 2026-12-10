@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from src.core.citation_gate import Failure, finalize, gate_review
 from src.core.pricing import ModelPrice, cost_usd, usage_from_metadata
-from src.core.quality import is_better, structural_problems
+from src.core.quality import enforce_independent_evidence, is_better, structural_problems
 from src.core.schemas import (
     CallMetrics,
     DataCheck,
@@ -51,13 +51,24 @@ TASK = """TAREA: produce la revisión en el esquema JSON pedido.
 2. summary: resumen de máximo 130 palabras.
 3. claims: entre 4 y 7 reclamaciones principales (nunca menos de 4) QUE HACEN LOS AUTORES sobre sus
    RESULTADOS (no descripciones de métodos), enunciadas fielmente y con sus cifras, REDACTADAS EN ESPAÑOL:
-   tradúcelas, no copies frases en inglés (el texto original va solo en verbatim_quote). Prohibido inventar, exagerar o negar reclamaciones para
-   poder contradecirlas: cada una debe poder rastrearse a una frase del artículo.
-4. evidence: una entrada por reclamación (claim_id = posición 1..n). verdict:
-   "Verificada" si los datos, tablas o resultados del paquete la respaldan; "Contradicha" solo si OTRA
-   fuente del paquete (CSV/hojas de datos, corrección, suplemento, otra tabla o página) muestra un valor o
-   conclusión distinto al que afirman los autores; "No se puede evaluar" si falta información.
-   rationale: 1-3 frases. Incluye 1-2 citas exactas por veredicto.
+   tradúcelas, no copies frases en inglés (el texto original va solo en verbatim_quote). Prohibido
+   inventar, exagerar o negar reclamaciones para poder contradecirlas: cada una debe poder rastrearse a una frase del artículo.
+4. evidence: una entrada por reclamación (claim_id = posición 1..n). Que el artículo AFIRME algo no lo
+   verifica: citar solo la prosa de paper.pdf es autoverificación circular. verdict:
+   - "Verificada" SOLO si una fuente independiente de la prosa lo confirma: un archivo de datos/código del
+     paquete con las cifras de la reclamación (cita su fila/línea exacta) o un recálculo de los RESULTADOS
+     DE REPRODUCCIÓN que coincide. Si el archivo es solo una transcripción de una tabla del propio artículo,
+     dilo en el rationale ("consistencia con la tabla transcrita, no reproducción independiente").
+   - "Contradicha" si un recálculo, una corrección (supplements/*correction*), un archivo de datos u otra
+     tabla/página del paquete muestra un valor o conclusión incompatible con lo afirmado (incluye
+     estadísticos que no cuadran con sus propias cifras, denominadores distintos o erratas).
+   - "No se puede evaluar" cuando la única evidencia es la prosa del artículo, cuando los datos están bajo
+     acceso controlado o no incluidos, o cuando el archivo que la respaldaría no pudo leerse.
+   Audita activamente: consistencia texto↔tablas↔correcciones, denominadores (N) que cambian entre
+   secciones, y si los archivos de datos reflejan las correcciones publicadas.
+   rationale: 1-3 frases. Incluye 1-2 citas exactas por veredicto (también para "No se puede evaluar"
+   cuando cites la afirmación del autor). Las citas de archivo deben ser el contenido literal de la
+   fila/línea indicada en location (nunca un número suelto sin fila, ni texto con "[truncado]").
 5. data_checks: SIEMPRE con status "No ejecutado" (tú no ejecutas código); {repro_rule}
    En files usa solo rutas que existan en el paquete (lista vacía si el dato no está incluido).
    Incluye una entrada por cada archivo que no se pudo leer o dato no incluido
@@ -276,6 +287,7 @@ async def review_paper(
         client, bundle, model, price, contents, first_text, raw
     )
     calls += retry_calls
+    gate_notes += enforce_independent_evidence(raw)
     # El modelo no ejecuta código: solo el pipeline puede reportar Coincide/No coincide/Falló.
     known = {f.rel_path for f in bundle.files} | {d.rel_path for d in bundle.pdfs}
     for dc in raw.data_checks:

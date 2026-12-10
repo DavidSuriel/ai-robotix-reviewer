@@ -42,3 +42,24 @@ def is_better(new: LLMReview, old: LLMReview) -> bool:
     """La regeneración solo reemplaza a la original si no empeora la estructura."""
     pn, po = structural_problems(new), structural_problems(old)
     return len(pn) < len(po) or (len(pn) == len(po) and len(new.claims) > len(old.claims))
+
+
+MAIN_PDF = "paper.pdf"
+
+
+def enforce_independent_evidence(raw: LLMReview, main_pdf: str = MAIN_PDF) -> list[str]:
+    """Regla determinista contra la autoverificación circular.
+
+    Una reclamación "Verificada" cuyas citas son todas de la prosa del artículo principal (sin archivo de
+    datos, suplemento ni corrección) pasa a "No se puede evaluar". Se aplica tras la policía de citas."""
+    notes: list[str] = []
+    for ev in raw.evidence:
+        if ev.verdict != "Verificada":
+            continue
+        independent = [c for c in ev.citations if c.kind == "file" or (c.document or main_pdf) != main_pdf]
+        if not independent:
+            ev.verdict = "No se puede evaluar"
+            ev.rationale = ("[Sin evidencia independiente: solo se cita la prosa del artículo] " + ev.rationale)
+            notes.append(f"Reclamación #{ev.claim_id}: Verificada → No se puede evaluar (solo autocita de "
+                         f"{main_pdf})")
+    return notes
