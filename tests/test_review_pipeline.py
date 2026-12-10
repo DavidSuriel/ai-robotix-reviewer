@@ -16,7 +16,7 @@ RAW = {
     "evidence": [{"claim_id": 1, "verdict": "Verificada", "rationale": "r", "citations": [
         {"kind": "pdf", "document": "paper.pdf", "page": 1, "section_or_visual": "Abstract",
          "verbatim_quote": "uno dos tres cuatro cinco seis"}]}],
-    "data_checks": [{"description": "recalc", "status": "Coincide", "details": "", "files": []}],
+    "data_checks": [{"description": "recalc", "status": "Coincide", "details": "", "files": ["paper.pdf", "dbgap/x"]}],
     "documented_issues": [],
     "missing_information": [],
     "questions": ["q"],
@@ -46,6 +46,8 @@ def test_review_paper_forces_llm_data_checks_to_not_executed():
                                    repro_checks=[DataCheck(description="x", status="Coincide")]))
     statuses = [c.status for c in res.dossier.data_checks]
     assert statuses == ["Coincide", "No ejecutado"]  # pipeline primero; LLM anulado
+    assert res.dossier.data_checks[1].files == ["paper.pdf"]  # ruta inexistente filtrada
+    assert "dbgap/x" in res.dossier.data_checks[1].details
     assert res.calls[0].cost_usd == (1000 * 1 + 150 * 10) / 1e6
     # Sin herramientas (sin grounding) y prefijo del paper primero.
     cfg = fake.calls[0][2]

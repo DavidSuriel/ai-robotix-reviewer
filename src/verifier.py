@@ -28,7 +28,7 @@ REGLAS DE CITAS (una cita inventada anula toda la revisión):
 - Cita de PDF: kind="pdf", document = ruta del PDF (p. ej. "paper.pdf" o "supplements/correction.pdf"),
   page = número N del marcador [PAGE N] bajo el que aparece el texto (empieza en 1; NO uses números de
   línea ni la numeración impresa de la revista), section_or_visual = sección, tabla o figura,
-  verbatim_quote = 6 a 18 palabras COPIADAS EXACTAMENTE del texto de esa página, sin parafrasear,
+  verbatim_quote = 8 a 16 palabras COPIADAS EXACTAMENTE del texto de esa página, sin parafrasear,
   sin corregir erratas y sin unir fragmentos separados.
 - Cita de archivo: kind="file", document = ruta relativa (p. ej. "data/tabla.csv"),
   location = "líneas N-M" o "hoja 'X', fila N, columna Y", verbatim_quote = el valor o texto exacto.
@@ -39,12 +39,16 @@ REGLAS DE CITAS (una cita inventada anula toda la revisión):
 TASK = """TAREA: produce la revisión en el esquema JSON pedido.
 1. title: título del artículo tal como aparece.
 2. summary: resumen de máximo 130 palabras.
-3. claims: entre 4 y 7 reclamaciones principales, concretas y comprobables (con cifras cuando existan).
+3. claims: entre 4 y 7 reclamaciones principales QUE HACEN LOS AUTORES, enunciadas fielmente tal como
+   el artículo las afirma (con sus cifras). Prohibido inventar, exagerar o negar reclamaciones para
+   poder contradecirlas: cada una debe poder rastrearse a una frase del artículo.
 4. evidence: una entrada por reclamación (claim_id = posición 1..n). verdict:
-   "Verificada" si el texto/datos del paquete la respaldan; "Contradicha" si otra parte del paquete
-   (tablas, datos, corrección, suplemento) la contradice; "No se puede evaluar" si falta información.
+   "Verificada" si los datos, tablas o resultados del paquete la respaldan; "Contradicha" solo si OTRA
+   fuente del paquete (CSV/hojas de datos, corrección, suplemento, otra tabla o página) muestra un valor o
+   conclusión distinto al que afirman los autores; "No se puede evaluar" si falta información.
    rationale: 1-3 frases. Incluye 1-2 citas exactas por veredicto.
 5. data_checks: SIEMPRE con status "No ejecutado" (tú no ejecutas código); {repro_rule}
+   En files usa solo rutas que existan en el paquete (lista vacía si el dato no está incluido).
    Incluye una entrada por cada archivo que no se pudo leer o dato no incluido
    (p. ej. acceso controlado), indicando qué habría que recalcular con él.
 6. documented_issues: problemas ya documentados en el paquete (correcciones, erratas, limitaciones que
@@ -149,7 +153,12 @@ async def review_paper(
 
     raw = _parse(resp)
     # El modelo no ejecuta código: solo el pipeline puede reportar Coincide/No coincide/Falló.
+    known = {f.rel_path for f in bundle.files} | {d.rel_path for d in bundle.pdfs}
     for dc in raw.data_checks:
+        fake = [f for f in dc.files if f not in known]
+        if fake:
+            dc.files = [f for f in dc.files if f in known]
+            dc.details = f"{dc.details} (referencias externas, no incluidas en el paquete: {', '.join(fake)})"
         if dc.status != "No ejecutado":
             dc.details = f"[Estado '{dc.status}' del modelo anulado: el LLM no ejecuta código] {dc.details}"
             dc.status = "No ejecutado"
