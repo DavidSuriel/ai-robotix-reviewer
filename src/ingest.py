@@ -18,6 +18,8 @@ from pathlib import Path
 import pypdf
 import pypdfium2 as pdfium
 
+from src.core.exclusion import is_excluded, redact_readme
+
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 LOW_TEXT_CHARS = 200
@@ -62,6 +64,8 @@ class PaperBundle:
     readme: str
     pdfs: list[PdfDoc]
     files: list[DataFile]
+    excluded: list[str] = field(default_factory=list)  # regla 5b
+    readme_removed_lines: list[str] = field(default_factory=list)
     _full_cache: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
 
     @property
@@ -90,7 +94,7 @@ class PaperBundle:
         rel_path = rel_path.strip().removeprefix("./")
         root = self.root.resolve()
         path = (root / rel_path).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
+        if not path.is_relative_to(root) or not path.is_file() or is_excluded(rel_path):
             return None
         key = (rel_path, location if path.suffix.lower() in EXCEL_EXT else "")
         if key not in self._full_cache:
@@ -337,8 +341,15 @@ def ingest_paper(paper_dir: Path, render: bool = True) -> PaperBundle:
     paper_dir = Path(paper_dir)
     readme_path = next((p for p in paper_dir.iterdir() if p.name.lower() == "readme.md"), None)
     readme = readme_path.read_text(encoding="utf-8", errors="replace") if readme_path else ""
+    readme, readme_removed = redact_readme(readme)
+    excluded = sorted(
+        p.relative_to(paper_dir).as_posix() for p in paper_dir.rglob("*")
+        if p.is_file() and is_excluded(p.relative_to(paper_dir).as_posix())
+    )
 
-    pdf_paths = sorted(p for p in paper_dir.rglob("*.pdf") if p.is_file())
+    pdf_paths = sorted(
+        p for p in paper_dir.rglob("*.pdf") if p.is_file() and p.relative_to(paper_dir).as_posix() not in excluded
+    )
     # paper.pdf primero; luego el resto
     pdf_paths.sort(key=lambda p: (p.name != "paper.pdf", p.relative_to(paper_dir).as_posix()))
     pdfs: list[PdfDoc] = []
@@ -352,11 +363,14 @@ def ingest_paper(paper_dir: Path, render: bool = True) -> PaperBundle:
     for p in sorted(paper_dir.rglob("*")):
         if not p.is_file() or p.suffix.lower() == ".pdf" or p == readme_path:
             continue
+        if p.relative_to(paper_dir).as_posix() in excluded:
+            continue
         if any(part.startswith(".") for part in p.relative_to(paper_dir).parts):
             continue
         files.append(index_file(p, paper_dir))
 
-    return PaperBundle(paper_id=paper_dir.name, root=paper_dir, readme=readme, pdfs=pdfs, files=files)
+    return PaperBundle(paper_id=paper_dir.name, root=paper_dir, readme=readme, pdfs=pdfs, files=files,
+                       excluded=excluded, readme_removed_lines=readme_removed)
 
 
 def bundle_to_text(bundle: PaperBundle) -> str:

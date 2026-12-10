@@ -36,7 +36,7 @@ páginas con figuras, README y archivos de datos/código). No uses conocimiento 
 réplicas o retractaciones. Escribe todo en español, salvo las citas textuales, que van en el idioma original.
 
 REGLAS DE CITAS (una cita inventada anula toda la revisión):
-- Cita de PDF: kind="pdf", document = ruta del PDF (p. ej. "paper.pdf" o "supplements/correction.pdf"),
+- Cita de PDF: kind="pdf", document = ruta del PDF (p. ej. "paper.pdf" o "supplements/supplementary_information.pdf"),
   page = número N del marcador [PAGE N] bajo el que aparece el texto (empieza en 1; NO uses números de
   línea ni la numeración impresa de la revista), section_or_visual = sección, tabla o figura,
   verbatim_quote = 8 a 16 palabras COPIADAS EXACTAMENTE del texto de esa página, sin parafrasear,
@@ -64,13 +64,14 @@ TASK = """TAREA: produce la revisión en el esquema JSON pedido.
      solo justifica "Contradicha" si es grande y plausible. Diferencias de pocas filas/unidades en conteos
      (típicas de filas de notas al pie, encabezados o totales) o resultados absurdos (0 elementos, errores)
      NO contradicen al artículo: usa "No se puede evaluar" y explica que el recálculo no es concluyente.
-   - "Contradicha" si un recálculo, una corrección (supplements/*correction*), un archivo de datos u otra
+   - "Contradicha" si un recálculo, un archivo de datos u otra
      tabla/página del paquete muestra un valor o conclusión incompatible con lo afirmado (incluye
      estadísticos que no cuadran con sus propias cifras, denominadores distintos o erratas).
    - "No se puede evaluar" cuando la única evidencia es la prosa del artículo, cuando los datos están bajo
      acceso controlado o no incluidos, o cuando el archivo que la respaldaría no pudo leerse.
-   Audita activamente: consistencia texto↔tablas↔correcciones, denominadores (N) que cambian entre
-   secciones, y si los archivos de datos reflejan las correcciones publicadas.
+   Audita activamente: consistencia entre texto, tablas y archivos de datos, y denominadores (N) que
+   cambian entre secciones. Usa solo el artículo y los datos de los autores: no hay ni debes suponer
+   correcciones, comentarios, retractaciones ni reanálisis de terceros.
    rationale: 1-3 frases. Incluye 1-2 citas exactas por veredicto (también para "No se puede evaluar"
    cuando cites la afirmación del autor). Las citas de archivo deben ser el contenido literal de la
    fila/línea indicada en location (nunca un número suelto sin fila, ni texto con "[truncado]").
@@ -78,8 +79,8 @@ TASK = """TAREA: produce la revisión en el esquema JSON pedido.
    En files usa solo rutas que existan en el paquete (lista vacía si el dato no está incluido).
    Incluye una entrada por cada archivo que no se pudo leer o dato no incluido
    (p. ej. acceso controlado), indicando qué habría que recalcular con él.
-6. documented_issues: problemas ya documentados en el paquete (correcciones, erratas, limitaciones que
-   los autores reconocen). missing_information: información que falta para reproducir el trabajo.
+6. documented_issues: problemas que los propios autores reconocen en el artículo (limitaciones,
+   advertencias metodológicas). missing_information: información que falta para reproducir el trabajo.
    No mezcles ambas listas.
 7. questions: 3-6 preguntas concretas para los autores.
 """
@@ -152,7 +153,7 @@ def _parse[T: BaseModel](resp: types.GenerateContentResponse, schema: type[T]) -
     return schema.model_validate_json(resp.text)
 
 
-STRUCTURE_PROMPT = """CORRECCIÓN: tu revisión incumple las reglas: {problems}.
+STRUCTURE_PROMPT = """AVISO: tu revisión incumple las reglas: {problems}.
 Rehaz la revisión COMPLETA en el mismo esquema JSON: entre 4 y 7 reclamaciones de resultados redactadas en
 español, resumen en español y las mismas reglas de citas exactas."""
 
