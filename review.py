@@ -16,9 +16,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from src.collection import summarize_collection
 from src.core.pricing import load_pricing, price_for
-from src.core.renderer import render_markdown
-from src.core.schemas import DataCheck, Dossier, ReportingGaps, RunMetrics
+from src.core.renderer import render_collection, render_markdown
+from src.core.schemas import DataCheck, Dossier, ReportingGaps, RunMetrics, compact_dossier
 from src.ingest import discover_papers, ingest_paper
 from src.verifier import make_client, review_paper
 
@@ -123,7 +124,30 @@ async def process_paper(paper_dir: Path, args, client, price, sem: asyncio.Semap
             dossier = fallback_dossier(paper_id, args.model, str(exc), checks)
         md = write_dossier(args.out, dossier)
         metrics.papers.append(paper_id)
-        print(f"[{paper_id}] listo en {time.perf_counter() - t0:.1f}s → {md}", flush=True)
+        metrics.paper_seconds[paper_id] = round(time.perf_counter() - t0, 2)
+        print(f"[{paper_id}] listo en {metrics.paper_seconds[paper_id]:.1f}s → {md}", flush=True)
+        return dossier, bundle.readme
+
+
+async def write_collection_summary(results, args, client, price, metrics: RunMetrics) -> Path:
+    dossiers = [d for d, _ in results]
+    compacts = [compact_dossier(d, readme) for d, readme in results]
+    (args.out / "collection_compact.json").write_text(
+        json.dumps(compacts, ensure_ascii=False, indent=2), encoding="utf-8")
+    llm, error = None, ""
+    print("[colección] resumen entre artículos…", flush=True)
+    try:
+        llm, call, notes = await summarize_collection(client, args.model, price, compacts)
+        metrics.calls.append(call)
+        metrics.errors += [f"collection: {n}" for n in notes if n.startswith("Referencias")]
+        (args.out / "collection_summary.json").write_text(llm.model_dump_json(indent=2), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 - el resumen determinista se escribe igual
+        traceback.print_exc()
+        error = f"{type(exc).__name__}: {exc}"
+        metrics.errors.append(f"collection_summary: {error}")
+    path = args.out / "collection_summary.md"
+    path.write_text(render_collection(dossiers, llm, error), encoding="utf-8")
+    return path
 
 
 async def main_async(args) -> int:
@@ -140,7 +164,8 @@ async def main_async(args) -> int:
     metrics = RunMetrics(model=args.model)
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
     t0 = time.perf_counter()
-    await asyncio.gather(*(process_paper(p, args, client, price, sem, metrics) for p in papers))
+    results = await asyncio.gather(*(process_paper(p, args, client, price, sem, metrics) for p in papers))
+    await write_collection_summary(results, args, client, price, metrics)
     metrics.wall_seconds = round(time.perf_counter() - t0, 2)
     metrics.total_cost_usd = round(sum(c.cost_usd for c in metrics.calls), 6)
     metrics.papers.sort()
