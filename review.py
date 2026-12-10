@@ -1,0 +1,144 @@
+"""CLI: uv run review.py <input_dir> --out <output_dir> [--model M] [--limit N]
+
+Genera por artículo `<out>/<paper_id>/dossier.md` + `dossier.json`, y `<out>/run_metrics.json`
+con tokens reales (prompt, cached, output, thoughts), costo USD y tiempos.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from src.core.pricing import load_pricing, price_for
+from src.core.renderer import render_markdown
+from src.core.schemas import DataCheck, Dossier, ReportingGaps, RunMetrics
+from src.ingest import discover_papers, ingest_paper
+from src.verifier import make_client, review_paper
+
+DEFAULT_MODEL = "gemini-3.5-flash"
+MAX_CONCURRENCY = 3  # RAM del servidor: 4 GiB
+
+
+def run_data_repro(paper_dir: Path) -> list[DataCheck]:
+    """Llama a src.data_repro.reproduce_paper(paper_dir) si existe (lo implementa otra rama).
+
+    Contrato esperado: devuelve una lista de DataCheck o de dicts con los mismos campos.
+    Cualquier fallo se registra como comprobación y no detiene el pipeline.
+    """
+    try:
+        from src import data_repro  # type: ignore[attr-defined]
+    except ImportError:
+        return [
+            DataCheck(
+                description="Reproducción automática de tablas/código",
+                status="No ejecutado",
+                details="El módulo src/data_repro.py no está disponible en esta versión del pipeline.",
+            )
+        ]
+    fn = getattr(data_repro, "reproduce_paper", None)
+    if fn is None:
+        return [DataCheck(description="Reproducción automática", status="Falló",
+                          details="src/data_repro.py no expone reproduce_paper(paper_dir)")]
+    try:
+        return [c if isinstance(c, DataCheck) else DataCheck.model_validate(c) for c in fn(paper_dir)]
+    except Exception as exc:  # noqa: BLE001
+        return [DataCheck(description="Reproducción automática", status="Falló",
+                          details=f"{type(exc).__name__}: {exc}")]
+
+
+def fallback_dossier(paper_id: str, model: str, error: str, checks: list[DataCheck]) -> Dossier:
+    return Dossier(
+        paper_id=paper_id,
+        title=paper_id,
+        model=model,
+        summary="No se pudo generar la revisión automática de este artículo; ver avisos.",
+        claims=[],
+        evidence=[],
+        data_checks=checks,
+        reporting_gaps=ReportingGaps(),
+        questions=[],
+        warnings=[f"Error en la revisión: {error}"],
+    )
+
+
+def write_dossier(out_dir: Path, d: Dossier) -> Path:
+    paper_out = out_dir / d.paper_id
+    paper_out.mkdir(parents=True, exist_ok=True)
+    (paper_out / "dossier.json").write_text(d.model_dump_json(indent=2), encoding="utf-8")
+    md = paper_out / "dossier.md"
+    md.write_text(render_markdown(d), encoding="utf-8")
+    return md
+
+
+async def process_paper(paper_dir: Path, args, client, price, sem: asyncio.Semaphore, metrics: RunMetrics):
+    async with sem:
+        t0 = time.perf_counter()
+        paper_id = paper_dir.name
+        print(f"[{paper_id}] ingesta…", flush=True)
+        bundle = await asyncio.to_thread(ingest_paper, paper_dir)
+        checks = await asyncio.to_thread(run_data_repro, paper_dir)
+        print(f"[{paper_id}] revisión con {args.model}…", flush=True)
+        try:
+            result = await review_paper(client, bundle, args.model, price, repro_checks=checks)
+            dossier = result.dossier
+            metrics.calls.extend(result.calls)
+        except Exception as exc:  # noqa: BLE001 - nunca dejar un paper sin dossier
+            traceback.print_exc()
+            metrics.errors.append(f"{paper_id}: {exc}")
+            dossier = fallback_dossier(paper_id, args.model, str(exc), checks)
+        md = write_dossier(args.out, dossier)
+        metrics.papers.append(paper_id)
+        print(f"[{paper_id}] listo en {time.perf_counter() - t0:.1f}s → {md}", flush=True)
+
+
+async def main_async(args) -> int:
+    papers = discover_papers(args.input_dir)
+    if args.limit:
+        papers = papers[: args.limit]
+    if not papers:
+        print(f"No se encontraron carpetas con PDF en {args.input_dir}", file=sys.stderr)
+        return 1
+    price = price_for(args.model, load_pricing())
+    client = make_client()
+    args.out.mkdir(parents=True, exist_ok=True)
+
+    metrics = RunMetrics(model=args.model)
+    sem = asyncio.Semaphore(MAX_CONCURRENCY)
+    t0 = time.perf_counter()
+    await asyncio.gather(*(process_paper(p, args, client, price, sem, metrics) for p in papers))
+    metrics.wall_seconds = round(time.perf_counter() - t0, 2)
+    metrics.total_cost_usd = round(sum(c.cost_usd for c in metrics.calls), 6)
+    metrics.papers.sort()
+    (args.out / "run_metrics.json").write_text(metrics.model_dump_json(indent=2), encoding="utf-8")
+
+    tok = {k: sum(getattr(c.usage, k) for c in metrics.calls)
+           for k in ("prompt_tokens", "cached_tokens", "output_tokens", "thoughts_tokens")}
+    print(json.dumps({"papers": len(metrics.papers), "wall_seconds": metrics.wall_seconds,
+                      "total_cost_usd": metrics.total_cost_usd, **tok, "errors": metrics.errors},
+                     ensure_ascii=False, indent=2))
+    return 0 if not metrics.errors else 2
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="Revisor de reproducibilidad de artículos científicos")
+    ap.add_argument("input_dir", type=Path)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--model", default=DEFAULT_MODEL, help=f"Modelo Gemini (por defecto {DEFAULT_MODEL})")
+    ap.add_argument("--limit", type=int, default=0, help="Procesar solo los primeros N artículos")
+    return ap.parse_args(argv)
+
+
+def main() -> int:
+    load_dotenv()
+    return asyncio.run(main_async(parse_args()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

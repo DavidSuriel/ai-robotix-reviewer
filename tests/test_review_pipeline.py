@@ -1,0 +1,76 @@
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import review
+from src.core.pricing import ModelPrice
+from src.core.schemas import DataCheck, LLMReview
+from src.ingest import PaperBundle, PdfDoc
+from src.verifier import paper_prefix, review_paper
+
+RAW = {
+    "title": "T",
+    "summary": "S",
+    "claims": ["A"],
+    "evidence": [{"claim_id": 1, "verdict": "Verificada", "rationale": "r", "citations": [
+        {"kind": "pdf", "document": "paper.pdf", "page": 1, "section_or_visual": "Abstract",
+         "verbatim_quote": "uno dos tres cuatro cinco seis"}]}],
+    "data_checks": [{"description": "recalc", "status": "Coincide", "details": "", "files": ["paper.pdf", "dbgap/x"]}],
+    "documented_issues": [],
+    "missing_information": [],
+    "questions": ["q"],
+}
+
+
+class FakeModels:
+    def __init__(self):
+        self.calls = []
+
+    async def generate_content(self, model, contents, config):
+        self.calls.append((model, contents, config))
+        meta = SimpleNamespace(prompt_token_count=1000, cached_content_token_count=0,
+                               candidates_token_count=100, thoughts_token_count=50)
+        return SimpleNamespace(parsed=LLMReview.model_validate(RAW), text=json.dumps(RAW), usage_metadata=meta)
+
+
+def _bundle():
+    return PaperBundle("01_x", Path("."), "readme", [PdfDoc("paper.pdf", ["uno dos tres"])], [])
+
+
+def test_review_paper_forces_llm_data_checks_to_not_executed():
+    fake = FakeModels()
+    client = SimpleNamespace(aio=SimpleNamespace(models=fake))
+    price = ModelPrice(input_per_1m=1, cached_input_per_1m=0.1, output_per_1m=10)
+    res = asyncio.run(review_paper(client, _bundle(), "m", price,
+                                   repro_checks=[DataCheck(description="x", status="Coincide")]))
+    statuses = [c.status for c in res.dossier.data_checks]
+    assert statuses == ["Coincide", "No ejecutado"]  # pipeline primero; LLM anulado
+    assert res.dossier.data_checks[1].files == ["paper.pdf"]  # ruta inexistente filtrada
+    assert "dbgap/x" in res.dossier.data_checks[1].details
+    assert res.calls[0].cost_usd == (1000 * 1 + 150 * 10) / 1e6
+    # Sin herramientas (sin grounding) y prefijo del paper primero.
+    cfg = fake.calls[0][2]
+    assert not cfg.tools
+    assert fake.calls[0][1][0].parts[0].text.startswith("# PAPER_ID: 01_x")
+
+
+def test_prefix_is_deterministic():
+    assert paper_prefix(_bundle()) == paper_prefix(_bundle())
+
+
+def test_run_data_repro_never_raises(tmp_path):
+    checks = review.run_data_repro(tmp_path)
+    assert checks and all(isinstance(c, DataCheck) for c in checks)
+
+
+def test_fallback_dossier_written(tmp_path):
+    d = review.fallback_dossier("p", "m", "boom", [])
+    md = review.write_dossier(tmp_path, d)
+    assert md.exists() and (tmp_path / "p" / "dossier.json").exists()
+    assert "boom" in md.read_text()
+
+
+def test_parse_args_defaults():
+    a = review.parse_args(["data", "--out", "o"])
+    assert a.model == review.DEFAULT_MODEL and a.limit == 0
