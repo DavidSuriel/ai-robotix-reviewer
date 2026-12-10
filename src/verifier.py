@@ -176,16 +176,26 @@ async def gate_with_retry(
     contents: list[types.Content],
     first_text: str,
     raw: LLMReview,
-) -> tuple[list[CallMetrics], list[str]]:
+) -> tuple[list[CallMetrics], list[str], dict[str, int]]:
     """Valida citas; 1 micro-reintento con el mismo prefijo; lo que siga fallando se degrada."""
 
     def pages_of(doc: str) -> list[str] | None:
         return next((d.pages for d in bundle.pdfs if d.rel_path == doc), None)
 
+    first_total = sum(len(ev.citations) for ev in raw.evidence)
     failures, notes = gate_review(raw, pages_of, bundle.full_file_text)
+    stats = {
+        "first_pass_total": first_total,
+        "first_pass_ok": first_total - len(failures),
+        "page_corrected": sum(1 for n in notes if "desfase" in n),
+        "retries": 0,
+        "removed_after_retry": 0,
+        "degraded_claims": 0,
+    }
     calls: list[CallMetrics] = []
     if not failures:
-        return calls, notes
+        return calls, notes, stats
+    stats["retries"] = 1
     notes.append(f"Policía de citas: {len(failures)} cita(s) fallaron; se hizo 1 micro-reintento")
     retry_contents = [
         *contents,
@@ -202,8 +212,11 @@ async def gate_with_retry(
         notes += more
     except Exception as exc:  # noqa: BLE001 - sin reintento válido, se degradan las citas fallidas
         notes.append(f"Micro-reintento falló: {type(exc).__name__}: {exc}")
+    before = {ev.claim_id: ev.verdict for ev in raw.evidence}
     notes += finalize(raw, failures)
-    return calls, notes
+    stats["removed_after_retry"] = len(failures)
+    stats["degraded_claims"] = sum(1 for ev in raw.evidence if ev.verdict != before[ev.claim_id])
+    return calls, notes, stats
 
 
 async def review_paper(
@@ -228,7 +241,7 @@ async def review_paper(
     calls = [_metrics(bundle, "review", model, resp, price, time.perf_counter() - t0)]
 
     raw = _parse(resp, LLMReview)
-    retry_calls, gate_notes = await gate_with_retry(
+    retry_calls, gate_notes, gate_stats = await gate_with_retry(
         client, bundle, model, price, contents, resp.text or raw.model_dump_json(), raw
     )
     calls += retry_calls
@@ -244,6 +257,7 @@ async def review_paper(
             dc.status = "No ejecutado"
     dossier = dossier_from_llm(raw, bundle.paper_id, model, extra_data_checks=repro_checks)
     dossier.warnings = gate_notes + dossier.warnings
+    dossier.citation_stats = gate_stats
     for doc in bundle.pdfs:
         dossier.warnings += doc.errors
     return ReviewResult(dossier=dossier, calls=calls)

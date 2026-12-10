@@ -125,6 +125,8 @@ async def process_paper(paper_dir: Path, args, client, price, sem: asyncio.Semap
         md = write_dossier(args.out, dossier)
         metrics.papers.append(paper_id)
         metrics.paper_seconds[paper_id] = round(time.perf_counter() - t0, 2)
+        if dossier.citation_stats:
+            metrics.citation_stats[paper_id] = dossier.citation_stats
         print(f"[{paper_id}] listo en {metrics.paper_seconds[paper_id]:.1f}s → {md}", flush=True)
         return dossier, bundle.readme
 

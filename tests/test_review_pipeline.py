@@ -154,6 +154,8 @@ def test_citation_retry_recovers_with_real_quote_and_same_prefix():
     ev = res.dossier.evidence[0]
     assert ev.verdict == "Verificada" and len(ev.citations) == 1
     assert [c.step for c in res.calls] == ["review", "citation_retry"]
+    st = res.dossier.citation_stats
+    assert (st["first_pass_total"], st["first_pass_ok"], st["retries"], st["degraded_claims"]) == (1, 0, 1, 0)
     assert fake.calls[1][0] == fake.calls[0][0]  # mismo prefijo → caché implícita
 
 
@@ -161,4 +163,6 @@ def test_citation_retry_failure_degrades_verdict():
     _, res = _run_retry("otra frase inventada que tampoco existe en el paper")
     ev = res.dossier.evidence[0]
     assert ev.verdict == "No se puede evaluar" and ev.citations == []
+    assert res.dossier.citation_stats["degraded_claims"] == 1
+    assert res.dossier.citation_stats["removed_after_retry"] == 1
     assert any("micro-reintento" in w for w in res.dossier.warnings)

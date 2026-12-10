@@ -107,6 +107,7 @@ class Dossier(BaseModel):
     reporting_gaps: ReportingGaps
     questions: list[str]
     warnings: list[str] = Field(default_factory=list)
+    citation_stats: dict[str, int] = Field(default_factory=dict)
 
     @field_validator("summary")
     @classmethod
@@ -262,6 +263,7 @@ class RunMetrics(BaseModel):
     papers: list[str] = Field(default_factory=list)
     calls: list[CallMetrics] = Field(default_factory=list)
     paper_seconds: dict[str, float] = Field(default_factory=dict)
+    citation_stats: dict[str, dict[str, int]] = Field(default_factory=dict)
     total_cost_usd: float = 0.0
     wall_seconds: float = 0.0
     errors: list[str] = Field(default_factory=list)
