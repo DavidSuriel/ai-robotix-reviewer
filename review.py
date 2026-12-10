@@ -23,7 +23,7 @@ from src.core.schemas import DataCheck, Dossier, ReportingGaps, RunMetrics, comp
 from src.ingest import discover_papers, ingest_paper
 from src.verifier import make_client, review_paper
 
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 MAX_CONCURRENCY = 3  # RAM del servidor: 4 GiB
 
 
@@ -151,13 +151,13 @@ async def write_collection_summary(results, args, client, price, metrics: RunMet
 
 
 async def main_async(args) -> int:
+    price = price_for(args.model, load_pricing())  # falla antes de gastar si el modelo no tiene tarifa
     papers = discover_papers(args.input_dir)
     if args.limit:
         papers = papers[: args.limit]
     if not papers:
         print(f"No se encontraron carpetas con PDF en {args.input_dir}", file=sys.stderr)
         return 1
-    price = price_for(args.model, load_pricing())
     client = make_client()
     args.out.mkdir(parents=True, exist_ok=True)
 

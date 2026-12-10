@@ -42,3 +42,38 @@ def test_usage_from_metadata_handles_none_fields():
 
 def test_repo_pricing_file_is_valid():
     assert load_pricing()  # config/pricing.json real
+
+
+def test_model_key_must_match_exactly(pricing):
+    # Un nombre parecido no puede caer en otra tarifa ni devolver costo 0.
+    for wrong in ("M", "m-lite", "m ", "gemini-3.5-flash"):
+        with pytest.raises(KeyError):
+            price_for(wrong, pricing)
+
+
+def test_repo_pricing_has_default_model_with_official_rates():
+    import review
+
+    p = price_for(review.DEFAULT_MODEL, load_pricing())
+    assert review.DEFAULT_MODEL == "gemini-3.5-flash-lite"
+    assert (p.input_per_1m, p.cached_input_per_1m, p.output_per_1m) == (0.30, 0.03, 2.50)
+    assert "gemini-3.5-flash" not in load_pricing()  # sin tarifas de terceros
+
+
+def test_thoughts_billed_as_output_with_real_rates():
+    p = price_for("gemini-3.5-flash-lite", load_pricing())
+    u = Usage(prompt_tokens=1_000_000, cached_tokens=0, output_tokens=0, thoughts_tokens=1_000_000)
+    assert cost_usd(u, p) == pytest.approx(0.30 + 2.50)
+
+
+def test_unknown_model_fails_before_any_call(monkeypatch, tmp_path):
+    import asyncio
+
+    import review
+
+    called = []
+    monkeypatch.setattr(review, "make_client", lambda: called.append(1))
+    args = review.parse_args([str(tmp_path), "--out", str(tmp_path), "--model", "gemini-inexistente"])
+    with pytest.raises(KeyError):
+        asyncio.run(review.main_async(args))
+    assert not called
