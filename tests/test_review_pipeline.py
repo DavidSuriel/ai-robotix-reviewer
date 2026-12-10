@@ -114,3 +114,51 @@ def test_run_data_repro_records_failure(monkeypatch):
     monkeypatch.setattr(dr, "reproduce_paper_data", boom)
     [c] = review.run_data_repro(Path("."))
     assert c.status == "Falló" and "sandbox roto" in c.details
+
+
+class RetryFake:
+    """Primera llamada: cita inventada. Reintento: cita real de la página."""
+
+    def __init__(self, fix_quote):
+        self.fix_quote = fix_quote
+        self.calls = []
+
+    async def generate_content(self, model, contents, config):
+        self.calls.append(contents)
+        meta = SimpleNamespace(prompt_token_count=100, cached_content_token_count=80,
+                               candidates_token_count=10, thoughts_token_count=0)
+        if config.response_schema is LLMReview:
+            raw = json.loads(json.dumps(RAW))
+            raw["data_checks"] = []
+            raw["evidence"][0]["citations"][0]["verbatim_quote"] = "esta frase inventada no aparece en ninguna página"
+            return SimpleNamespace(parsed=LLMReview.model_validate(raw), text=json.dumps(raw), usage_metadata=meta)
+        fix = {"fixes": [{"claim_id": 1, "citations": [
+            {"kind": "pdf", "document": "paper.pdf", "page": 1, "section_or_visual": "Abstract",
+             "verbatim_quote": self.fix_quote}]}]}
+        return SimpleNamespace(parsed=None, text=json.dumps(fix), usage_metadata=meta)
+
+
+PAGE = "The C statistic was 0.900 without the genotype score and 0.901 with it."
+
+
+def _run_retry(fix_quote):
+    fake = RetryFake(fix_quote)
+    client = SimpleNamespace(aio=SimpleNamespace(models=fake))
+    bundle = PaperBundle("01_x", Path("."), "", [PdfDoc("paper.pdf", [PAGE])], [])
+    price = ModelPrice(input_per_1m=1, cached_input_per_1m=0.1, output_per_1m=10)
+    return fake, asyncio.run(review_paper(client, bundle, "m", price))
+
+
+def test_citation_retry_recovers_with_real_quote_and_same_prefix():
+    fake, res = _run_retry("The C statistic was 0.900 without the genotype score")
+    ev = res.dossier.evidence[0]
+    assert ev.verdict == "Verificada" and len(ev.citations) == 1
+    assert [c.step for c in res.calls] == ["review", "citation_retry"]
+    assert fake.calls[1][0] == fake.calls[0][0]  # mismo prefijo → caché implícita
+
+
+def test_citation_retry_failure_degrades_verdict():
+    _, res = _run_retry("otra frase inventada que tampoco existe en el paper")
+    ev = res.dossier.evidence[0]
+    assert ev.verdict == "No se puede evaluar" and ev.citations == []
+    assert any("micro-reintento" in w for w in res.dossier.warnings)

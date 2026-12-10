@@ -156,6 +156,15 @@ class LLMReview(BaseModel):
     questions: list[str]
 
 
+class LLMClaimCitations(BaseModel):
+    claim_id: int
+    citations: list[LLMCitation]
+
+
+class LLMCitationFixes(BaseModel):
+    fixes: list[LLMClaimCitations]
+
+
 def _to_citation(paper_id: str, c: LLMCitation) -> Citation:
     if c.kind == "pdf":
         return PdfCitation(
