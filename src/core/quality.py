@@ -51,7 +51,7 @@ def enforce_independent_evidence(raw: LLMReview, main_pdf: str = MAIN_PDF) -> li
     """Regla determinista contra la autoverificación circular.
 
     Una reclamación "Verificada" cuyas citas son todas de la prosa del artículo principal (sin archivo de
-    datos, suplemento ni corrección) pasa a "No se puede evaluar". Se aplica tras la policía de citas."""
+    datos ni suplemento) pasa a "No se puede evaluar". Se aplica tras la policía de citas."""
     notes: list[str] = []
     for ev in raw.evidence:
         if ev.verdict != "Verificada":

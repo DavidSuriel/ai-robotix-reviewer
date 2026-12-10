@@ -17,6 +17,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from src.collection import summarize_collection
+from src.core.exclusion import RULE
 from src.core.pricing import load_pricing, price_for
 from src.core.renderer import render_collection, render_markdown
 from src.core.schemas import DataCheck, Dossier, ReportingGaps, RunMetrics, compact_dossier
@@ -99,6 +100,15 @@ def run_data_repro(paper_dir: Path) -> list[DataCheck]:
                           details=f"{type(exc).__name__}: {exc}")]
 
 
+def exclusion_warnings(bundle) -> list[str]:
+    """Regla 5b: deja constancia de lo que no se usó (archivos y líneas del README)."""
+    out = [f"{bundle.paper_id}/{f}: {RULE}" for f in bundle.excluded]
+    if bundle.readme_removed_lines:
+        out.append(f"{bundle.paper_id}/README.md: {len(bundle.readme_removed_lines)} línea(s) que remiten a "
+                   f"correcciones/comentarios omitidas del prompt ({RULE})")
+    return out
+
+
 def fallback_dossier(paper_id: str, model: str, error: str, checks: list[DataCheck]) -> Dossier:
     return Dossier(
         paper_id=paper_id,
@@ -131,6 +141,8 @@ async def process_paper(paper_dir: Path, args, client, price, sem: asyncio.Semap
         paper_id = paper_dir.name
         print(f"[{paper_id}] ingesta…", flush=True)
         bundle = await asyncio.to_thread(ingest_paper, paper_dir)
+        excl = exclusion_warnings(bundle)
+        metrics.warnings += excl
         checks = await asyncio.to_thread(run_data_repro, paper_dir)
         print(f"[{paper_id}] revisión con {args.model}…", flush=True)
         try:
@@ -141,6 +153,7 @@ async def process_paper(paper_dir: Path, args, client, price, sem: asyncio.Semap
             traceback.print_exc()
             metrics.errors.append(f"{paper_id}: {exc}")
             dossier = fallback_dossier(paper_id, args.model, str(exc), checks)
+        dossier.warnings += excl
         md = write_dossier(args.out, dossier)
         metrics.papers.append(paper_id)
         metrics.paper_seconds[paper_id] = round(time.perf_counter() - t0, 2)

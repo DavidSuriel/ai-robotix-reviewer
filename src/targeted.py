@@ -26,8 +26,7 @@ END = "__DATA_REPRO_JSON_END__"
 
 SCRIPT_TASK = """TAREA PREVIA (verificación dirigida): escribe UN script de Python corto que RECALCULE desde
 los archivos de datos de este paquete las cifras clave que el artículo reporta (conteos, porcentajes,
-proporciones, sensibilidades/especificidades, pruebas estadísticas a partir de los conteos, sumas, y si
-los encabezados de los datos reflejan las correcciones publicadas). Elige 3-8 comprobaciones con mayor
+proporciones, sensibilidades/especificidades, pruebas estadísticas a partir de los conteos, sumas). Elige 3-8 comprobaciones con mayor
 valor para verificar las reclamaciones principales.
 
 Reglas del script:

@@ -25,6 +25,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from src.core.exclusion import is_excluded
+
 DEFAULT_TIMEOUT_SECONDS: int = 30
 DEFAULT_MAX_PROFILE_ROWS: int = 5_000
 DEFAULT_MAX_SHEETS: int = 20
@@ -1612,6 +1614,8 @@ def _discover_paper_artifacts(
             full_path = Path(root) / filename
             rel = str(full_path.relative_to(paper_dir))
             ext = full_path.suffix.lower()
+            if is_excluded(rel):  # regla 5b: correcciones, comentarios, retractaciones, reanálisis
+                continue
 
             if ext in TABULAR_EXTENSIONS:
                 tabular_files.append(full_path)
