@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from src.core.citation_gate import Failure, finalize, gate_review
 from src.core.pricing import ModelPrice, cost_usd, usage_from_metadata
+from src.core.quality import is_better, structural_problems
 from src.core.schemas import (
     CallMetrics,
     DataCheck,
@@ -48,8 +49,9 @@ REGLAS DE CITAS (una cita inventada anula toda la revisión):
 TASK = """TAREA: produce la revisión en el esquema JSON pedido.
 1. title: título del artículo tal como aparece.
 2. summary: resumen de máximo 130 palabras.
-3. claims: entre 4 y 7 reclamaciones principales QUE HACEN LOS AUTORES, enunciadas fielmente tal como
-   el artículo las afirma (con sus cifras). Prohibido inventar, exagerar o negar reclamaciones para
+3. claims: entre 4 y 7 reclamaciones principales (nunca menos de 4) QUE HACEN LOS AUTORES sobre sus
+   RESULTADOS (no descripciones de métodos), enunciadas fielmente y con sus cifras, REDACTADAS EN ESPAÑOL:
+   tradúcelas, no copies frases en inglés (el texto original va solo en verbatim_quote). Prohibido inventar, exagerar o negar reclamaciones para
    poder contradecirlas: cada una debe poder rastrearse a una frase del artículo.
 4. evidence: una entrada por reclamación (claim_id = posición 1..n). verdict:
    "Verificada" si los datos, tablas o resultados del paquete la respaldan; "Contradicha" solo si OTRA
@@ -132,6 +134,11 @@ def _parse[T: BaseModel](resp: types.GenerateContentResponse, schema: type[T]) -
     if not resp.text:
         raise ValueError("Respuesta vacía del modelo")
     return schema.model_validate_json(resp.text)
+
+
+STRUCTURE_PROMPT = """CORRECCIÓN: tu revisión incumple las reglas: {problems}.
+Rehaz la revisión COMPLETA en el mismo esquema JSON: entre 4 y 7 reclamaciones de resultados redactadas en
+español, resumen en español y las mismas reglas de citas exactas."""
 
 
 RETRY_PROMPT = """POLICÍA DE CITAS: estas citas NO se encontraron en el texto real indicado.
@@ -241,8 +248,32 @@ async def review_paper(
     calls = [_metrics(bundle, "review", model, resp, price, time.perf_counter() - t0)]
 
     raw = _parse(resp, LLMReview)
+    first_text = resp.text or raw.model_dump_json()
+    structure_notes: list[str] = []
+    problems = structural_problems(raw)
+    if problems:
+        # 1 regeneración con el mismo prefijo (caché implícita); solo se usa si no empeora.
+        fix_contents = [
+            *contents,
+            types.Content(role="model", parts=[types.Part.from_text(text=first_text)]),
+            types.Content(role="user", parts=[types.Part.from_text(
+                text=STRUCTURE_PROMPT.format(problems="; ".join(problems)))]),
+        ]
+        try:
+            t1 = time.perf_counter()
+            resp2 = await _generate(client, model, fix_contents, attempts=2)
+            calls.append(_metrics(bundle, "structure_retry", model, resp2, price, time.perf_counter() - t1))
+            raw2 = _parse(resp2, LLMReview)
+            if is_better(raw2, raw):
+                raw, first_text = raw2, resp2.text or raw2.model_dump_json()
+            structure_notes.append(f"Estructura: {'; '.join(problems)} → se regeneró la revisión")
+        except Exception as exc:  # noqa: BLE001
+            structure_notes.append(f"Regeneración por estructura falló: {type(exc).__name__}: {exc}")
+        remaining = structural_problems(raw)
+        if remaining:
+            structure_notes.append(f"Estructura tras regenerar: {'; '.join(remaining)}")
     retry_calls, gate_notes, gate_stats = await gate_with_retry(
-        client, bundle, model, price, contents, resp.text or raw.model_dump_json(), raw
+        client, bundle, model, price, contents, first_text, raw
     )
     calls += retry_calls
     # El modelo no ejecuta código: solo el pipeline puede reportar Coincide/No coincide/Falló.
@@ -256,7 +287,7 @@ async def review_paper(
             dc.details = f"[Estado '{dc.status}' del modelo anulado: el LLM no ejecuta código] {dc.details}"
             dc.status = "No ejecutado"
     dossier = dossier_from_llm(raw, bundle.paper_id, model, extra_data_checks=repro_checks)
-    dossier.warnings = gate_notes + dossier.warnings
+    dossier.warnings = structure_notes + gate_notes + dossier.warnings
     dossier.citation_stats = gate_stats
     for doc in bundle.pdfs:
         dossier.warnings += doc.errors

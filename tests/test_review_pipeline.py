@@ -12,7 +12,10 @@ from src.verifier import paper_prefix, review_paper
 RAW = {
     "title": "T",
     "summary": "S",
-    "claims": ["A"],
+    "claims": ["El puntaje mejoró la discriminación en el modelo por sexo.",
+               "La incidencia fue mayor en el tercil alto del puntaje.",
+               "El estadístico C no cambió con los factores clínicos.",
+               "La reclasificación neta fue de como máximo un 4 por ciento."],
     "evidence": [{"claim_id": 1, "verdict": "Verificada", "rationale": "r", "citations": [
         {"kind": "pdf", "document": "paper.pdf", "page": 1, "section_or_visual": "Abstract",
          "verbatim_quote": "uno dos tres cuatro cinco seis"}]}],
@@ -184,3 +187,34 @@ def test_collection_sanitizer_notes_are_warnings_not_errors(tmp_path, monkeypatc
     assert metrics.errors == []
     assert metrics.warnings == ["collection: Referencias inexistentes eliminadas: p_falso#1"]
     assert (tmp_path / "collection_summary.md").exists()
+
+
+class StructureFake:
+    """1ª respuesta: 2 reclamaciones en inglés. Regeneración: 4 en español."""
+
+    def __init__(self):
+        self.steps = []
+
+    async def generate_content(self, model, contents, config):
+        meta = SimpleNamespace(prompt_token_count=100, cached_content_token_count=0,
+                               candidates_token_count=10, thoughts_token_count=0)
+        raw = json.loads(json.dumps(RAW))
+        raw["data_checks"] = []
+        raw["evidence"][0]["citations"][0]["verbatim_quote"] = "The C statistic was 0.900 without the genotype"
+        if len(contents) == 1:
+            raw["claims"] = ["We found that the score was associated with the risk of diabetes.",
+                             "The C statistic was 0.900 without the score and 0.901 with it."]
+        self.steps.append(len(contents))
+        return SimpleNamespace(parsed=LLMReview.model_validate(raw), text=json.dumps(raw), usage_metadata=meta)
+
+
+def test_structure_retry_replaces_english_or_short_review():
+    fake = StructureFake()
+    client = SimpleNamespace(aio=SimpleNamespace(models=fake))
+    bundle = PaperBundle("01_x", Path("."), "", [PdfDoc("paper.pdf", [PAGE])], [])
+    price = ModelPrice(input_per_1m=1, cached_input_per_1m=0.1, output_per_1m=10)
+    res = asyncio.run(review_paper(client, bundle, "m", price))
+    assert [c.step for c in res.calls] == ["review", "structure_retry"]
+    assert len(res.dossier.claims) == 4
+    assert any("se regeneró" in w for w in res.dossier.warnings)
+    assert not any("tras regenerar" in w for w in res.dossier.warnings)
