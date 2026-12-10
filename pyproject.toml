@@ -1,0 +1,32 @@
+[project]
+name = "ai-robotix-reviewer"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "google-genai>=3.8.0",
+    "openpyxl>=3.1.5",
+    "pandas>=3.1.2",
+    "pydantic>=2.14.4",
+    "pypdf>=7.3.1",
+    "pypdfium2>=5.15.2",
+    "python-dotenv>=1.2.4",
+    "rapidfuzz>=3.14.7",
+    "scipy>=1.18.1",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+ai-robotix-reviewer = "ai_robotix_reviewer:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "kagglehub>=1.0.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
