@@ -12,8 +12,8 @@ def test_result_to_checks_maps_statuses():
     res = ScriptExecutionResult(status="ok", parsed_json={"checks": [
         {"description": "Z", "file": "data/t.csv", "location": "líneas 2-3", "reported": 2.44,
          "reported_source": "paper.pdf p. 1", "computed": 5.32, "status": "mismatch", "detail": "agrupada"},
-        {"description": "suma", "file": "data/t.csv", "status": "matched"},
-        {"description": "chi2", "status": "info"},
+        {"description": "suma", "file": "data/t.csv", "status": "matched", "computed": 1.0},
+        {"description": "chi2", "status": "info", "computed": "chi2=20.6"},
     ]})
     checks = result_to_checks(res)
     assert [c.status for c in checks] == ["No coincide", "Coincide", "Recalculado"]
