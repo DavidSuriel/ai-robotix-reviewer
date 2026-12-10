@@ -62,6 +62,7 @@ class PaperBundle:
     readme: str
     pdfs: list[PdfDoc]
     files: list[DataFile]
+    _full_cache: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
 
     @property
     def main_pdf(self) -> PdfDoc | None:
@@ -81,6 +82,20 @@ class PaperBundle:
             if f.rel_path == rel_path:
                 return f.text
         return None
+
+    def full_file_text(self, rel_path: str, location: str = "") -> str | None:
+        """Contenido completo de un archivo del paquete para validar citas (None si no existe).
+
+        En .xlsx lee la hoja nombrada en `location` (o todas) con un tope de filas."""
+        rel_path = rel_path.strip().removeprefix("./")
+        root = self.root.resolve()
+        path = (root / rel_path).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            return None
+        key = (rel_path, location if path.suffix.lower() in EXCEL_EXT else "")
+        if key not in self._full_cache:
+            self._full_cache[key] = _read_full(path, location)
+        return self._full_cache[key]
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +275,31 @@ def _read_excel(path: Path) -> tuple[str, str]:
     finally:
         wb.close()
     return "\n".join(parts)[: MAX_TEXT_FILE_CHARS * 2], note
+
+
+MAX_FULL_TEXT_BYTES = 8_000_000
+MAX_FULL_SHEET_ROWS = 25_000
+_SHEET_RE = re.compile(r"(?:hoja|sheet|pestaña)\s*['\"‘“]([^'\"’”]+)['\"’”]", re.IGNORECASE)
+
+
+def _read_full(path: Path, location: str) -> str:
+    if path.suffix.lower() not in EXCEL_EXT:
+        with path.open("rb") as fh:
+            return fh.read(MAX_FULL_TEXT_BYTES).decode("utf-8", errors="replace")
+    import openpyxl
+
+    m = _SHEET_RE.search(location or "")
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        sheets = [wb[m.group(1)]] if m and m.group(1) in wb.sheetnames else wb.worksheets
+        out: list[str] = []
+        for ws in sheets:
+            out.append(f"## {ws.title}")
+            for row in ws.iter_rows(max_row=MAX_FULL_SHEET_ROWS, values_only=True):
+                out.append("\t".join("" if v is None else str(v) for v in row))
+        return "\n".join(out)
+    finally:
+        wb.close()
 
 
 def index_file(path: Path, root: Path) -> DataFile:

@@ -66,3 +66,26 @@ def test_real_paper_ingest():
     b = ingest_paper(papers[0], render=False)
     assert b.main_pdf is not None and len(b.main_pdf.pages) > 0
     assert any(len(t) > 500 for t in b.main_pdf.pages)
+
+
+def test_full_file_text_reads_whole_file_and_blocks_escape(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "t.csv").write_text("a\n" + "\n".join(str(i) for i in range(500)))
+    b = PaperBundle("p", tmp_path, "", [], [])
+    assert "499" in b.full_file_text("data/t.csv")
+    assert b.full_file_text("../etc/passwd") is None
+    assert b.full_file_text("data/nada.csv") is None
+
+
+def test_full_file_text_xlsx_sheet(tmp_path):
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.active.title = "S1"
+    wb.active.append(["gene", "p"])
+    wb.create_sheet("S2").append(["TP53", 0.01])
+    wb.save(tmp_path / "x.xlsx")
+    b = PaperBundle("p", tmp_path, "", [], [])
+    assert "TP53" in b.full_file_text("x.xlsx", "hoja 'S2', fila 1")
+    assert "gene" not in b.full_file_text("x.xlsx", "hoja 'S2', fila 1")
+    assert "gene" in b.full_file_text("x.xlsx", "")
