@@ -57,3 +57,16 @@ def test_targeted_verification_runs_script_in_sandbox(tmp_path):
 
 def test_no_tabular_data_means_no_script():
     assert not has_tabular_data(PaperBundle("p", Path("."), "", [], [DataFile("x.rda", "binary", "", False)]))
+
+
+def test_script_errors_are_failures_not_mismatches():
+    res = ScriptExecutionResult(status="ok", parsed_json={"checks": [
+        {"description": "pct", "status": "mismatch", "computed": "'DEGs.Ind.Mix.models'",
+         "detail": "Error en cálculo: 'DEGs.Ind.Mix.models'"},
+        {"description": "n", "status": "mismatch", "computed": None, "detail": ""},
+        {"description": "x", "status": "error", "computed": 3, "detail": "KeyError"},
+        {"description": "ok", "status": "mismatch", "computed": 816, "detail": "816 filas"},
+        {"description": "Error estándar de e4", "status": "matched", "computed": 0.06,
+         "detail": "Error estándar sqrt(p(1-p)/n)"},
+    ]})
+    assert [c.status for c in result_to_checks(res)] == ["Falló", "Falló", "Falló", "No coincide", "Coincide"]

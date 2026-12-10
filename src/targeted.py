@@ -9,6 +9,7 @@ entran como RESULTADOS DE REPRODUCCIÓN en la revisión, y el código queda guar
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 from google.genai import types
@@ -34,10 +35,16 @@ Reglas del script:
   sin escribir archivos. Rutas relativas tal como aparecen en el paquete (p. ej. "data/x.csv").
 - Debe terminar en menos de 25 s: en archivos grandes lee solo las hojas/columnas necesarias
   (pd.read_excel(..., sheet_name="X", usecols=...)); tamaños: {sizes}
-- Usa try/except por comprobación: un fallo no debe impedir las demás.
+- Usa try/except por comprobación: un fallo no debe impedir las demás. Si una comprobación falla,
+  repórtala con "status": "error" y el mensaje en "detail" (nunca como "mismatch").
+- Las hojas de los autores tienen títulos, filas vacías, notas al pie ("NA: ...", "†...") y totales:
+  antes de contar, quédate solo con filas cuyo identificador de muestra/paciente/gen no sea nulo y
+  tenga el formato de los datos; imprime en "detail" cuántas filas excluiste y por qué.
+- Si un resultado es implausible (0 elementos, columnas inexistentes), revisa tu lógica: probablemente
+  es un error del script, no del artículo; márcalo "error".
 - "reported" es el valor que afirma el artículo y "reported_source" dónde ("paper.pdf p. N" o tabla);
-  "computed" es lo que calcula el script; "status" es "matched", "mismatch" o "info" (sin valor publicado
-  con el que comparar). Usa tolerancias de redondeo razonables y explícalas en "detail".
+  "computed" es lo que calcula el script; "status" es "matched", "mismatch", "info" (sin valor publicado
+  con el que comparar) o "error". Usa tolerancias de redondeo razonables y explícalas en "detail".
 - Al final imprime exactamente:
   print("{start}"); print(json.dumps({{"checks": checks}}, default=str)); print("{end}")
   donde checks es una lista de dicts con: description, file, location, reported, reported_source,
@@ -71,6 +78,19 @@ def script_task(bundle: PaperBundle) -> str:
 STATUS = {"matched": "Coincide", "mismatch": "No coincide", "info": "Recalculado"}
 
 
+_ERROR_RE = re.compile(
+    r"(error (en|al|de c[aá]lculo)|exception|traceback|\w+error\b|not found|no se encontr)", re.IGNORECASE
+)
+
+
+def _looks_failed(item: dict) -> bool:
+    """Una comprobación cuyo cálculo falló no puede reportarse como discrepancia."""
+    computed = item.get("computed")
+    if computed is None or (isinstance(computed, str) and not computed.strip()):
+        return True
+    return bool(_ERROR_RE.search(f"{computed} {item.get('detail', '')}"))
+
+
 def result_to_checks(result) -> list[DataCheck]:
     """Convierte un ScriptExecutionResult en DataCheck (sin lanzar nunca)."""
     if result.status != "ok" or not isinstance(result.parsed_json, dict):
@@ -82,6 +102,8 @@ def result_to_checks(result) -> list[DataCheck]:
         if not isinstance(item, dict):
             continue
         status = STATUS.get(str(item.get("status", "")).lower(), "Recalculado")
+        if str(item.get("status", "")).lower() == "error" or _looks_failed(item):
+            status = "Falló"
         reported = item.get("reported")
         detail = (f"reportado={reported} ({item.get('reported_source', '¿?')}); calculado={item.get('computed')}; "
                   f"{item.get('detail', '')}").strip()

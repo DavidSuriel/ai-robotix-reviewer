@@ -60,6 +60,10 @@ TASK = """TAREA: produce la revisión en el esquema JSON pedido.
      paquete con las cifras de la reclamación (cita su fila/línea exacta) o un recálculo de los RESULTADOS
      DE REPRODUCCIÓN que coincide. Si el archivo es solo una transcripción de una tabla del propio artículo,
      dilo en el rationale ("consistencia con la tabla transcrita, no reproducción independiente").
+   - Los recálculos "[Script dirigido]" los escribió un modelo y pueden tener errores: una discrepancia
+     solo justifica "Contradicha" si es grande y plausible. Diferencias de pocas filas/unidades en conteos
+     (típicas de filas de notas al pie, encabezados o totales) o resultados absurdos (0 elementos, errores)
+     NO contradicen al artículo: usa "No se puede evaluar" y explica que el recálculo no es concluyente.
    - "Contradicha" si un recálculo, una corrección (supplements/*correction*), un archivo de datos u otra
      tabla/página del paquete muestra un valor o conclusión incompatible con lo afirmado (incluye
      estadísticos que no cuadran con sus propias cifras, denominadores distintos o erratas).
