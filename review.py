@@ -29,24 +29,41 @@ MAX_CONCURRENCY = 3  # RAM del servidor: 4 GiB
 
 REPRO_STATUS = {"matched": "Coincide", "mismatch": "No coincide", "info": "Recalculado", "failed": "Falló"}
 MAX_REPRO_CHECKS = 25
+COLLAPSE_AT = 3
 
 
 def report_to_checks(report) -> list[DataCheck]:
     """Convierte un DataReproductionReport de src/data_repro en DataCheck del dossier."""
     checks: list[DataCheck] = []
     executed = report.failed_checks + report.matched_checks + report.info_checks
-    for chk in executed[:MAX_REPRO_CHECKS]:
-        checks.append(DataCheck(
-            description=f"{chk.name} ({chk.citation.location})",
-            status=REPRO_STATUS.get(chk.status, "Recalculado"),
-            details=f"{chk.detail} Valores leídos: {chk.citation.verbatim_quote}",
-            files=[chk.citation.file],
-        ))
-    if len(executed) > MAX_REPRO_CHECKS:
+    # Colapsar comprobaciones homogéneas repetidas (p. ej. 21 pvalue_range_check en un mismo libro).
+    groups: dict[tuple[str, str, str], list] = {}
+    for chk in executed:
+        groups.setdefault((chk.name, chk.citation.file, chk.status), []).append(chk)
+    rows = []
+    for (name, file, status), items in groups.items():
+        if len(items) > COLLAPSE_AT:
+            locs = "; ".join(i.citation.location for i in items[:3])
+            rows.append(DataCheck(
+                description=f"{name} ×{len(items)} ({file})",
+                status=REPRO_STATUS.get(status, "Recalculado"),
+                details=f"{len(items)} comprobaciones del mismo tipo; ejemplo: {items[0].detail} "
+                f"Ubicaciones (primeras 3): {locs}",
+                files=[file],
+            ))
+        else:
+            rows += [DataCheck(
+                description=f"{c.name} ({c.citation.location})",
+                status=REPRO_STATUS.get(c.status, "Recalculado"),
+                details=f"{c.detail} Valores leídos: {c.citation.verbatim_quote}",
+                files=[c.citation.file],
+            ) for c in items]
+    checks += rows[:MAX_REPRO_CHECKS]
+    if len(rows) > MAX_REPRO_CHECKS:
         checks.append(DataCheck(
             description="Comprobaciones adicionales omitidas del dossier",
             status="Recalculado",
-            details=f"{len(executed) - MAX_REPRO_CHECKS} comprobaciones más (mismo tipo) no listadas.",
+            details=f"{len(rows) - MAX_REPRO_CHECKS} comprobaciones más no listadas.",
         ))
     checked_files = {c.citation.file for c in executed}
     for tbl in report.tables:
@@ -101,6 +118,8 @@ def write_dossier(out_dir: Path, d: Dossier) -> Path:
     paper_out = out_dir / d.paper_id
     paper_out.mkdir(parents=True, exist_ok=True)
     (paper_out / "dossier.json").write_text(d.model_dump_json(indent=2), encoding="utf-8")
+    if d.verification_script:
+        (paper_out / "verificacion_dirigida.py").write_text(d.verification_script, encoding="utf-8")
     md = paper_out / "dossier.md"
     md.write_text(render_markdown(d), encoding="utf-8")
     return md

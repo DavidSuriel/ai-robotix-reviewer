@@ -89,3 +89,11 @@ def test_full_file_text_xlsx_sheet(tmp_path):
     assert "TP53" in b.full_file_text("x.xlsx", "hoja 'S2', fila 1")
     assert "gene" not in b.full_file_text("x.xlsx", "hoja 'S2', fila 1")
     assert "gene" in b.full_file_text("x.xlsx", "")
+
+
+def test_excel_cells_truncation_marker_is_explicit():
+    from src.ingest import MAX_CELL_CHARS, _cell
+
+    long = "x" * (MAX_CELL_CHARS + 50)
+    assert _cell(long).endswith(" [truncado]") and "…" not in _cell(long)
+    assert _cell("corto") == "corto"

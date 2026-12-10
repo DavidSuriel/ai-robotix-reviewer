@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from src.core.citation_gate import Failure, finalize, gate_review
 from src.core.pricing import ModelPrice, cost_usd, usage_from_metadata
-from src.core.quality import is_better, structural_problems
+from src.core.quality import enforce_independent_evidence, is_better, structural_problems
 from src.core.schemas import (
     CallMetrics,
     DataCheck,
@@ -28,6 +28,7 @@ from src.core.schemas import (
     dossier_from_llm,
 )
 from src.ingest import PaperBundle, bundle_to_text
+from src.targeted import has_tabular_data, targeted_verification
 
 SYSTEM_INSTRUCTION = """Eres un revisor científico riguroso que audita la reproducibilidad de un artículo.
 Trabajas SOLO con los archivos proporcionados de la carpeta del artículo (PDF por páginas, imágenes de
@@ -51,13 +52,28 @@ TASK = """TAREA: produce la revisión en el esquema JSON pedido.
 2. summary: resumen de máximo 130 palabras.
 3. claims: entre 4 y 7 reclamaciones principales (nunca menos de 4) QUE HACEN LOS AUTORES sobre sus
    RESULTADOS (no descripciones de métodos), enunciadas fielmente y con sus cifras, REDACTADAS EN ESPAÑOL:
-   tradúcelas, no copies frases en inglés (el texto original va solo en verbatim_quote). Prohibido inventar, exagerar o negar reclamaciones para
-   poder contradecirlas: cada una debe poder rastrearse a una frase del artículo.
-4. evidence: una entrada por reclamación (claim_id = posición 1..n). verdict:
-   "Verificada" si los datos, tablas o resultados del paquete la respaldan; "Contradicha" solo si OTRA
-   fuente del paquete (CSV/hojas de datos, corrección, suplemento, otra tabla o página) muestra un valor o
-   conclusión distinto al que afirman los autores; "No se puede evaluar" si falta información.
-   rationale: 1-3 frases. Incluye 1-2 citas exactas por veredicto.
+   tradúcelas, no copies frases en inglés (el texto original va solo en verbatim_quote). Prohibido
+   inventar, exagerar o negar reclamaciones para poder contradecirlas: cada una debe poder rastrearse a una frase del artículo.
+4. evidence: una entrada por reclamación (claim_id = posición 1..n). Que el artículo AFIRME algo no lo
+   verifica: citar solo la prosa de paper.pdf es autoverificación circular. verdict:
+   - "Verificada" SOLO si una fuente independiente de la prosa lo confirma: un archivo de datos/código del
+     paquete con las cifras de la reclamación (cita su fila/línea exacta) o un recálculo de los RESULTADOS
+     DE REPRODUCCIÓN que coincide. Si el archivo es solo una transcripción de una tabla del propio artículo,
+     dilo en el rationale ("consistencia con la tabla transcrita, no reproducción independiente").
+   - Los recálculos "[Script dirigido]" los escribió un modelo y pueden tener errores: una discrepancia
+     solo justifica "Contradicha" si es grande y plausible. Diferencias de pocas filas/unidades en conteos
+     (típicas de filas de notas al pie, encabezados o totales) o resultados absurdos (0 elementos, errores)
+     NO contradicen al artículo: usa "No se puede evaluar" y explica que el recálculo no es concluyente.
+   - "Contradicha" si un recálculo, una corrección (supplements/*correction*), un archivo de datos u otra
+     tabla/página del paquete muestra un valor o conclusión incompatible con lo afirmado (incluye
+     estadísticos que no cuadran con sus propias cifras, denominadores distintos o erratas).
+   - "No se puede evaluar" cuando la única evidencia es la prosa del artículo, cuando los datos están bajo
+     acceso controlado o no incluidos, o cuando el archivo que la respaldaría no pudo leerse.
+   Audita activamente: consistencia texto↔tablas↔correcciones, denominadores (N) que cambian entre
+   secciones, y si los archivos de datos reflejan las correcciones publicadas.
+   rationale: 1-3 frases. Incluye 1-2 citas exactas por veredicto (también para "No se puede evaluar"
+   cuando cites la afirmación del autor). Las citas de archivo deben ser el contenido literal de la
+   fila/línea indicada en location (nunca un número suelto sin fila, ni texto con "[truncado]").
 5. data_checks: SIEMPRE con status "No ejecutado" (tú no ejecutas código); {repro_rule}
    En files usa solo rutas que existan en el paquete (lista vacía si el dato no está incluido).
    Incluye una entrada por cada archivo que no se pudo leer o dato no incluido
@@ -232,20 +248,35 @@ async def review_paper(
     model: str,
     price: ModelPrice,
     repro_checks: list[DataCheck] | None = None,
+    targeted: bool = True,
 ) -> ReviewResult:
     repro_checks = list(repro_checks or [])
+    prefix = paper_prefix(bundle)
+    calls: list[CallMetrics] = []
+    script = ""
+    if targeted and has_tabular_data(bundle):
+        try:
+            async def gen(contents, schema):
+                return await _generate(client, model, contents, schema=schema, attempts=2)
+
+            t_checks, script, t_resp, t_secs = await targeted_verification(gen, _parse, prefix, bundle)
+            calls.append(_metrics(bundle, "targeted_script", model, t_resp, price, t_secs))
+            repro_checks = t_checks + repro_checks
+        except Exception as exc:  # noqa: BLE001 - nunca detener el pipeline
+            repro_checks.insert(0, DataCheck(description="[Script dirigido] generación/ejecución", status="Falló",
+                                             details=f"{type(exc).__name__}: {exc}"))
     executed = [c for c in repro_checks if c.status != "No ejecutado"]
     task = TASK.format(repro_rule=REPRO_RULE_WITH if executed else REPRO_RULE_WITHOUT)
     contents = [
         types.Content(
             role="user",
-            parts=[*paper_prefix(bundle), types.Part.from_text(text=task + "\n" + _format_repro(repro_checks))],
+            parts=[*prefix, types.Part.from_text(text=task + "\n" + _format_repro(repro_checks))],
         )
     ]
 
     t0 = time.perf_counter()
     resp = await _generate(client, model, contents)
-    calls = [_metrics(bundle, "review", model, resp, price, time.perf_counter() - t0)]
+    calls.append(_metrics(bundle, "review", model, resp, price, time.perf_counter() - t0))
 
     raw = _parse(resp, LLMReview)
     first_text = resp.text or raw.model_dump_json()
@@ -276,8 +307,11 @@ async def review_paper(
         client, bundle, model, price, contents, first_text, raw
     )
     calls += retry_calls
+    gate_notes += enforce_independent_evidence(raw)
     # El modelo no ejecuta código: solo el pipeline puede reportar Coincide/No coincide/Falló.
     known = {f.rel_path for f in bundle.files} | {d.rel_path for d in bundle.pdfs}
+    skipped = {f for c in repro_checks if c.status == "No ejecutado" for f in c.files}
+    raw.data_checks = [dc for dc in raw.data_checks if not (dc.files and set(dc.files) <= skipped)]
     for dc in raw.data_checks:
         fake = [f for f in dc.files if f not in known]
         if fake:
@@ -289,6 +323,7 @@ async def review_paper(
     dossier = dossier_from_llm(raw, bundle.paper_id, model, extra_data_checks=repro_checks)
     dossier.warnings = structure_notes + gate_notes + dossier.warnings
     dossier.citation_stats = gate_stats
+    dossier.verification_script = script
     for doc in bundle.pdfs:
         dossier.warnings += doc.errors
     return ReviewResult(dossier=dossier, calls=calls)

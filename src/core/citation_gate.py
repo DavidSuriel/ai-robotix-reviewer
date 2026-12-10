@@ -3,8 +3,9 @@
 - PDF: la página debe existir y `verbatim_quote` debe tener `partial_ratio >= 85` en ESA página.
   Las páginas vecinas (±1) solo se usan para detectar un desfase de número de página: si la cita
   aparece allí, se corrige el número de página y se deja constancia.
-- Archivos de datos/código: el archivo debe existir en el paquete y la cita/valor debe aparecer
-  en su contenido (subcadena normalizada, valor numérico equivalente o fuzzy en textos largos).
+- Archivos de datos/código: el archivo debe existir en el paquete y la cita/valor debe aparecer en las
+  líneas/filas declaradas en `location` (±1). Se rechazan citas truncadas ('…') y números aislados
+  sin ubicación verificable. El score devuelto es el real (100 exacto, partial_ratio si es difuso).
 
 El orquestador (src/verifier.py) hace 1 micro-reintento con el LLM para las citas que fallen y,
 si vuelven a fallar, `finalize` fuerza el veredicto "No se puede evaluar".
@@ -64,18 +65,67 @@ def _numbers_equal(a: str, b: str) -> bool:
         return False
 
 
-def value_in_file(quote: str, content: str) -> bool:
-    q, s = normalize(quote), normalize(content)
-    if not q:
-        return False
-    if q in s or q.replace(" ", "") in s.replace(" ", ""):
-        return True
+TRUNCATION_MARKERS = ("…", "...", "[truncado]")
+_LOC_RE = re.compile(
+    r"(?:l[ií]neas?|filas?|rows?|lines?)\s*(\d+)(?:\s*(?:-|–|a|to|al)\s*(\d+))?", re.IGNORECASE
+)
+LOCATION_TOLERANCE = 1  # ±1 línea/fila (encabezado, conteo desde 0 o 1)
+
+
+def select_region(content: str, location: str) -> tuple[str, bool]:
+    """Devuelve (texto de las líneas/filas declaradas en `location` ±1, True) o (todo, False).
+
+    El contenido de una hoja Excel empieza con una línea '## <hoja>': la fila N es la línea N+1.
+    Si el contenido mezcla varias hojas, no se puede ubicar una fila y se devuelve todo."""
+    m = _LOC_RE.search(location or "")
+    lines = content.splitlines()
+    if lines and lines[0].startswith("## "):
+        if sum(1 for ln in lines if ln.startswith("## ")) > 1:
+            return content, False
+        lines = lines[1:]
+    if not m:
+        return content, False
+    a = int(m.group(1))
+    b = int(m.group(2)) if m.group(2) else a
+    if b < a:
+        a, b = b, a
+    lo, hi = max(1, a - LOCATION_TOLERANCE), b + LOCATION_TOLERANCE
+    if lo > len(lines):
+        return "", True
+    return "\n".join(lines[lo - 1 : hi]), True
+
+
+def file_match(quote: str, content: str, location: str = "") -> tuple[bool, float, str]:
+    """(ok, score, motivo). Valida la cita de archivo contra la ubicación declarada."""
+    raw_q = quote.strip()
+    if not raw_q:
+        return False, 0.0, "cita vacía"
+    if any(m in raw_q for m in TRUNCATION_MARKERS):
+        return False, 0.0, "la cita contiene un truncamiento ('…'): no es texto literal del archivo"
+    region, located = select_region(content, location)
+    q, s = normalize(raw_q), normalize(region)
     nums = _NUM_RE.findall(q)
-    if nums and _NUM_RE.sub("", q).strip(" ,;:=[]()") == "":
-        # La cita es solo uno o varios números: todos deben aparecer como valores del archivo.
+    only_numbers = bool(nums) and _NUM_RE.sub("", q).strip(" ,;:=[]()") == ""
+    if only_numbers and not located:
+        return False, 0.0, "número aislado sin fila/línea verificable en location"
+    if q in s or q.replace(" ", "") in s.replace(" ", ""):
+        return True, 100.0, ""
+    if only_numbers:
         file_nums = set(_NUM_RE.findall(s))
-        return all(any(_numbers_equal(n, f) for f in file_nums) for n in nums)
-    return len(q) >= FUZZY_MIN_CHARS and fuzz.partial_ratio(q, s) >= THRESHOLD
+        if all(any(_numbers_equal(n, f) for f in file_nums) for n in nums):
+            return True, 100.0, ""
+        return False, 0.0, f"el valor no aparece en la ubicación declarada ({location})"
+    if len(q) < FUZZY_MIN_CHARS:
+        return False, 0.0, "cita corta que no aparece literalmente" + (" en la ubicación declarada" if located else "")
+    score = float(fuzz.partial_ratio(q, s))
+    if score >= THRESHOLD:
+        return True, score, ""
+    where = f"en la ubicación declarada ({location})" if located else "en el archivo"
+    return False, score, f"la cita no aparece {where} (similitud {score:.0f} < {THRESHOLD})"
+
+
+def value_in_file(quote: str, content: str, location: str = "") -> bool:
+    return file_match(quote, content, location)[0]
 
 
 @dataclass
@@ -111,9 +161,10 @@ def check_file(c: LLMCitation, file_of: FileLookup) -> GateResult:
     content = file_of(c.document, c.location or "")
     if content is None:
         return GateResult(False, f"el archivo '{c.document}' no existe en el paquete")
-    if value_in_file(c.verbatim_quote, content):
-        return GateResult(True, score=100.0)
-    return GateResult(False, f"el valor/cita no aparece en '{c.document}'")
+    ok, score, reason = file_match(c.verbatim_quote, content, c.location or "")
+    if ok:
+        return GateResult(True, score=score)
+    return GateResult(False, f"'{c.document}': {reason}", score)
 
 
 def check_citation(c: LLMCitation, pages_of: PageLookup, file_of: FileLookup) -> GateResult:

@@ -155,7 +155,10 @@ def _run_retry(fix_quote):
 def test_citation_retry_recovers_with_real_quote_and_same_prefix():
     fake, res = _run_retry("The C statistic was 0.900 without the genotype score")
     ev = res.dossier.evidence[0]
-    assert ev.verdict == "Verificada" and len(ev.citations) == 1
+    # La cita se recupera (no se elimina); como solo cita paper.pdf, la regla anti-autoverificación
+    # la deja en "No se puede evaluar".
+    assert len(ev.citations) == 1
+    assert ev.verdict == "No se puede evaluar" and ev.rationale.startswith("[Sin evidencia independiente")
     assert [c.step for c in res.calls] == ["review", "citation_retry"]
     st = res.dossier.citation_stats
     assert (st["first_pass_total"], st["first_pass_ok"], st["retries"], st["degraded_claims"]) == (1, 0, 1, 0)
@@ -218,3 +221,39 @@ def test_structure_retry_replaces_english_or_short_review():
     assert len(res.dossier.claims) == 4
     assert any("se regeneró" in w for w in res.dossier.warnings)
     assert not any("tras regenerar" in w for w in res.dossier.warnings)
+
+
+def test_report_to_checks_collapses_repetitive_checks():
+    from src.data_repro import DataCitation, DataReproductionReport, VerificationCheck
+
+    items = [VerificationCheck(name="pvalue_range_check", status="matched", detail="ok",
+                               citation=DataCitation(file="data/big.xlsx", location=f"col {i}",
+                                                     verbatim_quote="p=0"))
+             for i in range(21)]
+    checks = review.report_to_checks(DataReproductionReport(paper_dir="x", matched_checks=items))
+    assert len(checks) == 1
+    assert checks[0].description == "pvalue_range_check ×21 (data/big.xlsx)"
+
+
+def test_llm_not_executed_duplicates_of_pipeline_are_dropped():
+    fake = FakeModels()
+    client = SimpleNamespace(aio=SimpleNamespace(models=fake))
+    price = ModelPrice(input_per_1m=1, cached_input_per_1m=0.1, output_per_1m=10)
+    bundle = PaperBundle("01_x", Path("."), "readme", [PdfDoc("paper.pdf", ["uno dos tres"])], [])
+    pipeline = [DataCheck(description="Archivo no ejecutable", status="No ejecutado", files=["paper.pdf"])]
+    res = asyncio.run(review_paper(client, bundle, "m", price, repro_checks=pipeline))
+    # RAW trae un data_check del LLM sobre paper.pdf (+ ruta falsa): su archivo real ya está cubierto.
+    assert [c.description for c in res.dossier.data_checks].count("recalc") == 1
+    fake2 = FakeModels()
+    client2 = SimpleNamespace(aio=SimpleNamespace(models=fake2))
+    only_real = json.loads(json.dumps(RAW))
+    only_real["data_checks"][0]["files"] = ["paper.pdf"]
+
+    async def gen(model, contents, config):
+        r = await FakeModels.generate_content(fake2, model, contents, config)
+        r.parsed = LLMReview.model_validate(only_real)
+        return r
+
+    fake2.generate_content = gen
+    res2 = asyncio.run(review_paper(client2, bundle, "m", price, repro_checks=pipeline))
+    assert [c.description for c in res2.dossier.data_checks] == ["Archivo no ejecutable"]

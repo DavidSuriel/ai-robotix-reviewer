@@ -27,3 +27,25 @@ def test_structural_problems_detects_few_and_english_claims():
 def test_is_better():
     assert is_better(_raw([ES] * 4), _raw([EN] * 3))
     assert not is_better(_raw([EN] * 2), _raw([ES] * 3))
+
+
+def test_enforce_independent_evidence():
+    from src.core.quality import enforce_independent_evidence
+    from src.core.schemas import LLMCitation, LLMEvidence
+
+    def cite(kind, doc):
+        return LLMCitation(kind=kind, document=doc, page=1 if kind == "pdf" else None,
+                           location="línea 2" if kind == "file" else None, verbatim_quote="q")
+
+    raw = _raw([ES] * 4)
+    raw.evidence = [
+        LLMEvidence(claim_id=1, verdict="Verificada", rationale="r", citations=[cite("pdf", "paper.pdf")]),
+        LLMEvidence(claim_id=2, verdict="Verificada", rationale="r",
+                    citations=[cite("pdf", "paper.pdf"), cite("file", "data/t.csv")]),
+        LLMEvidence(claim_id=3, verdict="Verificada", rationale="r",
+                    citations=[cite("pdf", "supplements/correction.pdf")]),
+        LLMEvidence(claim_id=4, verdict="Contradicha", rationale="r", citations=[cite("pdf", "paper.pdf")]),
+    ]
+    notes = enforce_independent_evidence(raw)
+    assert [e.verdict for e in raw.evidence] == ["No se puede evaluar", "Verificada", "Verificada", "Contradicha"]
+    assert len(notes) == 1 and raw.evidence[0].rationale.startswith("[Sin evidencia independiente")

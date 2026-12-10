@@ -59,6 +59,9 @@ def render_markdown(d: Dossier) -> str:
         out += [f"_Reclamaciones sin verificación: {', '.join(map(str, missing))} (No se puede evaluar)._", ""]
 
     out += ["## 4. Comprobación de datos y código", ""]
+    if d.verification_script:
+        out += [("Script de verificación dirigida generado por el modelo y ejecutado en sandbox "
+                "(sin red, `timeout=30`): `verificacion_dirigida.py` (junto a este dossier)."), ""]
     if d.data_checks:
         out += ["| Estado | Comprobación | Detalle | Archivos |", "|---|---|---|---|"]
         for c in sorted(d.data_checks, key=lambda c: STATUS_ORDER.index(c.status)):

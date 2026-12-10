@@ -13,12 +13,12 @@ Regla: termina cada fase con `uv run ruff check .` y `uv run pytest` en verde.
 - [x] `src/core/citation_gate.py` + `tests/test_citation_gate.py` (`rapidfuzz >= 85`, 1 reintento, degradación a `No se puede evaluar`).
 - [x] Paralelismo con `asyncio.Semaphore(3)` + `collection_summary.md` desde los JSON compactos.
 - [x] Correr toda la colección en `results/v1/`.
-- [ ] Escribir `README.md` mínimo pero completo (comando único, env vars, modelos, tiempos y costos reales).
+- [x] Escribir `README.md` mínimo pero completo (comando único, env vars, modelos, tiempos y costos reales).
 
 ## Fase 3 (7:00 PM – 8:30 PM): Auditoría de juez + Top 3 bugs + Fallo documentado
-- [ ] Auditar `results/v1/` contra la rúbrica de 100 pts con `agy` → `JUDGE_REPORT.md`.
-- [ ] Arreglar los 3 bugs más grandes y correr `results/final/`.
-- [ ] Documentar 1 fallo real y honesto en `README.md`.
+- [x] Auditar `results/v1/` contra la rúbrica de 100 pts con `agy` → `JUDGE_REPORT.md`.
+- [x] Arreglar los 3 bugs más grandes y correr `results/final/`.
+- [x] Documentar 1 fallo real y honesto en `README.md`.
 
 ## Fase 4 (8:30 PM – 10:00 PM): Prueba limpia, video y envío
 - [ ] Prueba de reproducibilidad con `git clone` en `/tmp/judge-test` + `uv sync --frozen`.
