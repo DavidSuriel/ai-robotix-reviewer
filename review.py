@@ -26,30 +26,58 @@ DEFAULT_MODEL = "gemini-3.5-flash"
 MAX_CONCURRENCY = 3  # RAM del servidor: 4 GiB
 
 
-def run_data_repro(paper_dir: Path) -> list[DataCheck]:
-    """Llama a src.data_repro.reproduce_paper(paper_dir) si existe (lo implementa otra rama).
+REPRO_STATUS = {"matched": "Coincide", "mismatch": "No coincide", "info": "Recalculado", "failed": "Falló"}
+MAX_REPRO_CHECKS = 25
 
-    Contrato esperado: devuelve una lista de DataCheck o de dicts con los mismos campos.
-    Cualquier fallo se registra como comprobación y no detiene el pipeline.
-    """
+
+def report_to_checks(report) -> list[DataCheck]:
+    """Convierte un DataReproductionReport de src/data_repro en DataCheck del dossier."""
+    checks: list[DataCheck] = []
+    executed = report.failed_checks + report.matched_checks + report.info_checks
+    for chk in executed[:MAX_REPRO_CHECKS]:
+        checks.append(DataCheck(
+            description=f"{chk.name} ({chk.citation.location})",
+            status=REPRO_STATUS.get(chk.status, "Recalculado"),
+            details=f"{chk.detail} Valores leídos: {chk.citation.verbatim_quote}",
+            files=[chk.citation.file],
+        ))
+    if len(executed) > MAX_REPRO_CHECKS:
+        checks.append(DataCheck(
+            description="Comprobaciones adicionales omitidas del dossier",
+            status="Recalculado",
+            details=f"{len(executed) - MAX_REPRO_CHECKS} comprobaciones más (mismo tipo) no listadas.",
+        ))
+    checked_files = {c.citation.file for c in executed}
+    for tbl in report.tables:
+        if tbl.status == "ok" and tbl.file not in checked_files:
+            checks.append(DataCheck(
+                description="Perfilado de tabla sin comprobaciones automáticas aplicables",
+                status="Recalculado",
+                details=f"{len(tbl.sheets)}/{tbl.total_sheets or len(tbl.sheets)} hoja(s) perfiladas en "
+                f"{tbl.duration_seconds:.1f}s; no se detectaron columnas con reglas de verificación.",
+                files=[tbl.file],
+            ))
+    for run in report.script_runs:
+        status = "Recalculado" if run.status == "ok" else "Falló"
+        out = (run.stdout or run.error or run.stderr or "").strip()[:300]
+        checks.append(DataCheck(description=f"Ejecución de script {run.name}", status=status,
+                                details=f"estado={run.status}; {out}", files=[run.name]))
+    for err in report.errors:
+        checks.append(DataCheck(description="Error de ejecución", status="Falló", details=err))
+    for item in report.not_executed:
+        checks.append(DataCheck(description="Archivo no ejecutable", status="No ejecutado",
+                                details=item.reason, files=[item.file]))
+    return checks
+
+
+def run_data_repro(paper_dir: Path) -> list[DataCheck]:
+    """Llama a src.data_repro.reproduce_paper_data; cualquier fallo es una comprobación más."""
     try:
-        from src import data_repro  # type: ignore[attr-defined]
-    except ImportError:
-        return [
-            DataCheck(
-                description="Reproducción automática de tablas/código",
-                status="No ejecutado",
-                details="El módulo src/data_repro.py no está disponible en esta versión del pipeline.",
-            )
-        ]
-    fn = getattr(data_repro, "reproduce_paper", None)
-    if fn is None:
-        return [DataCheck(description="Reproducción automática", status="Falló",
-                          details="src/data_repro.py no expone reproduce_paper(paper_dir)")]
-    try:
-        return [c if isinstance(c, DataCheck) else DataCheck.model_validate(c) for c in fn(paper_dir)]
-    except Exception as exc:  # noqa: BLE001
-        return [DataCheck(description="Reproducción automática", status="Falló",
+        from src.data_repro import reproduce_paper_data
+
+        return report_to_checks(reproduce_paper_data(paper_dir))
+    except Exception as exc:  # noqa: BLE001 - nunca detener el pipeline
+        return [DataCheck(description="Reproducción automática de tablas/código", status="Falló",
                           details=f"{type(exc).__name__}: {exc}")]
 
 

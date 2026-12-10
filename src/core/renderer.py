@@ -5,7 +5,7 @@ from __future__ import annotations
 from src.core.schemas import Dossier, FileCitation, PdfCitation
 
 VERDICT_ICON = {"Verificada": "✅", "Contradicha": "❌", "No se puede evaluar": "⚪"}
-STATUS_ORDER = ["Coincide", "No coincide", "Falló", "No ejecutado"]
+STATUS_ORDER = ["Coincide", "No coincide", "Recalculado", "Falló", "No ejecutado"]
 
 
 def _cell(text: str) -> str:

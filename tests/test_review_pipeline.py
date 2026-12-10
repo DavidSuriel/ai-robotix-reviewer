@@ -60,6 +60,7 @@ def test_prefix_is_deterministic():
 
 
 def test_run_data_repro_never_raises(tmp_path):
+    (tmp_path / "t.csv").write_text("a,b\n1,2\n")
     checks = review.run_data_repro(tmp_path)
     assert checks and all(isinstance(c, DataCheck) for c in checks)
 
@@ -74,3 +75,42 @@ def test_fallback_dossier_written(tmp_path):
 def test_parse_args_defaults():
     a = review.parse_args(["data", "--out", "o"])
     assert a.model == review.DEFAULT_MODEL and a.limit == 0
+
+
+def test_report_to_checks_maps_statuses():
+    from src.data_repro import (
+        DataCitation,
+        DataReproductionReport,
+        SkippedArtifact,
+        TableProfileResult,
+        VerificationCheck,
+    )
+
+    cit = DataCitation(file="data/t.csv", location="col a", verbatim_quote="a=1")
+    rep = DataReproductionReport(
+        paper_dir="x",
+        tables=[TableProfileResult(file="data/t.csv", format="csv", status="ok"),
+                TableProfileResult(file="data/big.xlsx", format="xlsx", status="ok")],
+        matched_checks=[VerificationCheck(name="m", status="matched", detail="ok", citation=cit)],
+        failed_checks=[VerificationCheck(name="f", status="mismatch", detail="no", citation=cit)],
+        info_checks=[VerificationCheck(name="i", status="info", detail="chi2", citation=cit)],
+        not_executed=[SkippedArtifact(file="data/x.rda", reason="binario")],
+        errors=["boom"],
+    )
+    checks = review.report_to_checks(rep)
+    by = {c.description.split(" ")[0]: c.status for c in checks}
+    assert by["f"] == "No coincide" and by["m"] == "Coincide" and by["i"] == "Recalculado"
+    assert any(c.status == "Falló" and c.details == "boom" for c in checks)
+    assert any(c.status == "No ejecutado" and c.files == ["data/x.rda"] for c in checks)
+    assert any(c.files == ["data/big.xlsx"] and c.status == "Recalculado" for c in checks)
+
+
+def test_run_data_repro_records_failure(monkeypatch):
+    import src.data_repro as dr
+
+    def boom(_):
+        raise RuntimeError("sandbox roto")
+
+    monkeypatch.setattr(dr, "reproduce_paper_data", boom)
+    [c] = review.run_data_repro(Path("."))
+    assert c.status == "Falló" and "sandbox roto" in c.details

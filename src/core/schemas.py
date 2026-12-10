@@ -7,7 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 Verdict = Literal["Verificada", "Contradicha", "No se puede evaluar"]
-DataStatus = Literal["Coincide", "No coincide", "Falló", "No ejecutado"]
+# "Recalculado": se ejecutó un cálculo sin valor publicado con el que compararlo (informativo).
+DataStatus = Literal["Coincide", "No coincide", "Recalculado", "Falló", "No ejecutado"]
 
 SUMMARY_MAX_WORDS = 150
 QUOTE_MIN_WORDS = 6
