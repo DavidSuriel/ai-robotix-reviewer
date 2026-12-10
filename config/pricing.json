@@ -1,8 +1,8 @@
 {
-  "_source": "Tarifas oficiales de Gemini 3.5 Flash-Lite (USD por 1M tokens) indicadas por el equipo el 2026-12-09. Los tokens de razonamiento (thoughts) se cobran como salida.",
-  "gemini-3.5-flash-lite": {
-    "input_per_1m": 0.30,
-    "cached_input_per_1m": 0.03,
-    "output_per_1m": 2.50
+  "_source": "Tarifas de Gemini 3.5 Flash (USD por 1M tokens) indicadas por el equipo el 2026-12-09. Los tokens de razonamiento (thoughts) se cobran como salida.",
+  "gemini-3.5-flash": {
+    "input_per_1m": 1.50,
+    "cached_input_per_1m": 0.15,
+    "output_per_1m": 9.00
   }
 }

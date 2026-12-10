@@ -23,7 +23,7 @@ from src.core.schemas import DataCheck, Dossier, ReportingGaps, RunMetrics, comp
 from src.ingest import discover_papers, ingest_paper
 from src.verifier import make_client, review_paper
 
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODEL = "gemini-3.5-flash"
 MAX_CONCURRENCY = 3  # RAM del servidor: 4 GiB
 
 
