@@ -70,3 +70,20 @@ def test_script_errors_are_failures_not_mismatches():
          "detail": "Error estándar sqrt(p(1-p)/n)"},
     ]})
     assert [c.status for c in result_to_checks(res)] == ["Falló", "Falló", "Falló", "No coincide", "Coincide"]
+
+
+def test_minor_differences_are_not_mismatches():
+    from src.targeted import minor_difference
+
+    assert minor_difference("138 (90%) of 153 cases", "138 (89.6%) de 154 casos")
+    assert minor_difference(812, 816)
+    assert not minor_difference(2.44, 5.32)
+    assert not minor_difference("1031", "0")
+    assert not minor_difference("a", "b")
+    res = ScriptExecutionResult(status="ok", parsed_json={"checks": [
+        {"description": "S7", "status": "mismatch", "reported": "138 (90%) de 153", "computed": "138 (89.6%) de 154"},
+        {"description": "Z", "status": "mismatch", "reported": 2.44, "computed": 5.32},
+    ]})
+    a, b = result_to_checks(res)
+    assert a.status == "Recalculado" and "no concluyente" in a.details
+    assert b.status == "No coincide"

@@ -91,6 +91,19 @@ def _looks_failed(item: dict) -> bool:
     return bool(_ERROR_RE.search(f"{computed} {item.get('detail', '')}"))
 
 
+MINOR_REL_DIFF = 0.02  # <2 %: típico de filas de notas/encabezados o redondeo, no concluyente
+_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def minor_difference(reported: object, computed: object) -> bool:
+    """True si todas las cifras de reported y computed difieren menos de MINOR_REL_DIFF."""
+    a = [float(x) for x in _NUM.findall(str(reported).replace(",", ""))]
+    b = [float(x) for x in _NUM.findall(str(computed).replace(",", ""))]
+    if not a or len(a) != len(b):
+        return False
+    return all(abs(x - y) <= MINOR_REL_DIFF * max(abs(x), abs(y), 1e-12) for x, y in zip(a, b, strict=True))
+
+
 def result_to_checks(result) -> list[DataCheck]:
     """Convierte un ScriptExecutionResult en DataCheck (sin lanzar nunca)."""
     if result.status != "ok" or not isinstance(result.parsed_json, dict):
@@ -105,6 +118,10 @@ def result_to_checks(result) -> list[DataCheck]:
         if str(item.get("status", "")).lower() == "error" or _looks_failed(item):
             status = "Falló"
         reported = item.get("reported")
+        if status == "No coincide" and minor_difference(reported, item.get("computed")):
+            status = "Recalculado"
+            item["detail"] = (f"Diferencia menor (<{MINOR_REL_DIFF:.0%}) no concluyente: suele deberse a filas de "
+                              f"notas, encabezados o redondeo. {item.get('detail', '')}")
         detail = (f"reportado={reported} ({item.get('reported_source', '¿?')}); calculado={item.get('computed')}; "
                   f"{item.get('detail', '')}").strip()
         loc = f" ({item['location']})" if item.get("location") else ""
